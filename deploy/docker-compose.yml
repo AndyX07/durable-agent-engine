@@ -1,0 +1,70 @@
+name: dae
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: dae-postgres
+    environment:
+      POSTGRES_USER: dae
+      POSTGRES_PASSWORD: dae
+      POSTGRES_DB: dae
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dae -d dae"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: dae-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: dae-rabbitmq
+    ports:
+      - "5672:5672"    # amqp
+      - "15672:15672"  # management UI — watch queue depth here during chaos runs
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+
+  redpanda:
+    image: redpandadata/redpanda:v24.2.7
+    container_name: dae-redpanda
+    command:
+      - redpanda
+      - start
+      - --smp=1
+      - --overprovisioned
+      - --node-id=0
+      - --check=false
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+    ports:
+      - "19092:19092"  # host clients
+      - "9644:9644"    # admin api
+    volumes:
+      - redpanda:/var/lib/redpanda/data
+    healthcheck:
+      test: ["CMD-SHELL", "rpk cluster health | grep -qE 'Healthy:.+true'"]
+      interval: 10s
+      timeout: 10s
+      retries: 15
+
+volumes:
+  pgdata:
+  redpanda:
+  workspace:

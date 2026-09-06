@@ -1,1 +1,12 @@
 IMPLEMENTATION.md
+CHECKLIST.md
+
+# env
+deploy/.env
+.env
+
+# workspace: per-run tool output and side-effects.log (host-run dev)
+.workspace/
+
+# build output
+bin/
