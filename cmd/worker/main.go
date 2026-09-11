@@ -5,9 +5,12 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"sync/atomic"
 	"syscall"
 
+	"github.com/AndyX07/durable-agent-engine/internal/broker"
 	"github.com/AndyX07/durable-agent-engine/internal/config"
+	"github.com/AndyX07/durable-agent-engine/internal/llm"
 	"github.com/AndyX07/durable-agent-engine/internal/store"
 	"github.com/AndyX07/durable-agent-engine/internal/worker"
 )
@@ -26,8 +29,38 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
-
-	if err := worker.RunHeartbeats(ctx, db, cfg.WorkerID, cfg.WorkerTiers, func() int { return 0 }, cfg.Heartbeat); err != nil {
+	queue, err := broker.Open(cfg.RabbitMQURL)
+	if err != nil {
 		log.Fatal(err)
+	}
+	defer queue.Close()
+
+	var inFlight atomic.Int32
+	slot := make(chan struct{}, 1)
+	heartbeats := make(chan error, 1)
+	go func() {
+		heartbeats <- worker.RunHeartbeats(ctx, db, cfg.WorkerID, cfg.WorkerTiers, func() int { return int(inFlight.Load()) }, cfg.Heartbeat)
+	}()
+	processor := worker.Processor{
+		Store: db, Publisher: queue, Model: llm.NewScripted(nil, nil), WorkerID: cfg.WorkerID,
+		Lease: cfg.Lease, HeartbeatInterval: cfg.Heartbeat, InFlight: &inFlight, Slot: slot, Logger: log.Default(),
+	}
+	for _, tier := range cfg.WorkerTiers {
+		deliveries, err := queue.Consume("tasks." + tier)
+		if err != nil {
+			log.Fatal(err)
+		}
+		go func() {
+			for delivery := range deliveries {
+				processor.Handle(ctx, broker.Delivery{Delivery: delivery})
+			}
+		}()
+	}
+	select {
+	case err := <-heartbeats:
+		if err != nil {
+			log.Fatal(err)
+		}
+	case <-ctx.Done():
 	}
 }

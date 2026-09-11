@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AndyX07/durable-agent-engine/internal/broker"
 	"github.com/AndyX07/durable-agent-engine/internal/config"
 	"github.com/AndyX07/durable-agent-engine/internal/coord"
 	"github.com/AndyX07/durable-agent-engine/internal/store"
@@ -29,10 +30,28 @@ func main() {
 		log.Fatal(err)
 	}
 	defer db.Close()
+	queue, err := broker.Open(cfg.RabbitMQURL)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer queue.Close()
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /cluster", coord.ClusterHandler(db, cfg.Heartbeat))
+	mux.Handle("POST /runs", coord.RunsHandler(db, cfg.WorkspaceRoot, cfg.RunTokenBudget))
 	server := &http.Server{Addr: cfg.HTTPAddr, Handler: mux}
+	relay := coord.OutboxRelay{Store: db, Publisher: queue, IsConnectionError: broker.IsConnectionError, Logger: log.Default()}
+	go relay.Run(ctx)
+	results, err := queue.Consume(broker.ResultsQueue)
+	if err != nil {
+		log.Fatal(err)
+	}
+	applier := coord.ResultApplier{Store: db, Logger: log.Default()}
+	go func() {
+		for delivery := range results {
+			applier.Apply(ctx, broker.Delivery{Delivery: delivery})
+		}
+	}()
 
 	go func() {
 		<-ctx.Done()
