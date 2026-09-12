@@ -31,9 +31,9 @@ func (f *fakeRunCreator) CreateRun(_ context.Context, goal string, budget int) (
 	return model.Run{ID: "run-1"}, f.err
 }
 
-func TestRunsHandlerCreatesRunAndWorkspace(t *testing.T) {
+func TestRunsHandlerCreatesRun(t *testing.T) {
 	creator := new(fakeRunCreator)
-	handler := RunsHandler(creator, t.TempDir(), 123)
+	handler := RunsHandler(creator, 123)
 	request := httptest.NewRequest(http.MethodPost, "/runs", strings.NewReader(`{"goal":"  write a note  "}`))
 	response := httptest.NewRecorder()
 
@@ -44,7 +44,7 @@ func TestRunsHandlerCreatesRunAndWorkspace(t *testing.T) {
 }
 
 func TestRunsHandlerRejectsInvalidRequests(t *testing.T) {
-	handler := RunsHandler(new(fakeRunCreator), t.TempDir(), 1)
+	handler := RunsHandler(new(fakeRunCreator), 1)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/runs", strings.NewReader(`{"goal":""}`)))
 	require.Equal(t, http.StatusBadRequest, response.Code)

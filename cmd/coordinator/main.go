@@ -38,7 +38,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.Handle("GET /cluster", coord.ClusterHandler(db, cfg.Heartbeat))
-	mux.Handle("POST /runs", coord.RunsHandler(db, cfg.WorkspaceRoot, cfg.RunTokenBudget))
+	mux.Handle("POST /runs", coord.RunsHandler(db, cfg.RunTokenBudget))
 	mux.Handle("GET /runs/{id}", coord.RunHandler(db))
 	server := &http.Server{Addr: cfg.HTTPAddr, Handler: mux}
 	relay := coord.OutboxRelay{Store: db, Publisher: queue, IsConnectionError: broker.IsConnectionError, Logger: log.Default()}

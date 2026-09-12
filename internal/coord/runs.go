@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/AndyX07/durable-agent-engine/internal/model"
@@ -21,7 +19,7 @@ type RunReader interface {
 	RunStatus(context.Context, string) (model.RunStatusView, error)
 }
 
-func RunsHandler(runs RunCreator, workspaceRoot string, budget int) http.Handler {
+func RunsHandler(runs RunCreator, budget int) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
@@ -41,10 +39,6 @@ func RunsHandler(runs RunCreator, workspaceRoot string, budget int) http.Handler
 		run, err := runs.CreateRun(r.Context(), strings.TrimSpace(request.Goal), budget)
 		if err != nil {
 			http.Error(w, "unable to create run", http.StatusServiceUnavailable)
-			return
-		}
-		if err := os.MkdirAll(filepath.Join(workspaceRoot, run.ID), 0o755); err != nil {
-			http.Error(w, "unable to create workspace", http.StatusInternalServerError)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

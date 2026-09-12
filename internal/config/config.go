@@ -30,7 +30,6 @@ type Config struct {
 	// Limits
 	MaxAttempts int
 	MaxChildren int
-	MaxTurns    int
 	MaxDepth    int
 
 	// Semaphore
@@ -45,9 +44,6 @@ type Config struct {
 	// Budget
 	RunTokenBudget   int
 	EstTokensPerTask int
-
-	// Workspace. The per-run directory is WorkspaceRoot/<run_id>, derived not stored.
-	WorkspaceRoot string
 
 	// HTTP
 	HTTPAddr string
@@ -81,7 +77,6 @@ func Load() (Config, error) {
 
 		MaxAttempts: num("MAX_ATTEMPTS", 3),
 		MaxChildren: num("MAX_CHILDREN", 5),
-		MaxTurns:    num("MAX_TURNS", 12),
 		MaxDepth:    num("MAX_DEPTH", 3),
 
 		SemLimitFlash: num("SEM_LIMIT_FLASH", 32),
@@ -93,8 +88,6 @@ func Load() (Config, error) {
 
 		RunTokenBudget:   num("RUN_TOKEN_BUDGET", 200000),
 		EstTokensPerTask: num("EST_TOKENS_PER_TASK", 8000),
-
-		WorkspaceRoot: env("WORKSPACE_ROOT", "./.workspace"),
 
 		HTTPAddr: env("HTTP_ADDR", ":8080"),
 	}
