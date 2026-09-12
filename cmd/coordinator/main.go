@@ -42,7 +42,12 @@ func main() {
 	mux.Handle("GET /runs/{id}", coord.RunHandler(db))
 	server := &http.Server{Addr: cfg.HTTPAddr, Handler: mux}
 	relay := coord.OutboxRelay{Store: db, Publisher: queue, IsConnectionError: broker.IsConnectionError, Logger: log.Default()}
+	reapers := coord.Reapers{
+		Store: db, MaxAttempts: cfg.MaxAttempts, EstTokensPerTask: cfg.EstTokensPerTask,
+		StuckPending: cfg.StuckPending, Logger: log.Default(),
+	}
 	go relay.Run(ctx)
+	go reapers.Run(ctx)
 	results, err := queue.Consume(broker.ResultsQueue)
 	if err != nil {
 		log.Fatal(err)

@@ -67,6 +67,164 @@ func (s *Store) HeartbeatTask(ctx context.Context, taskID, workerID string, atte
 	return nil
 }
 
+// ReapExpired retries tasks whose owner stopped renewing its lease. Bumping the
+// attempt fences the old worker if it later publishes an outcome.
+func (s *Store) ReapExpired(ctx context.Context, maxAttempts, estimate, limit int) (int, error) {
+	return reap(ctx, limit, func() (bool, error) {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback(ctx)
+
+		var taskID string
+		err = tx.QueryRow(ctx, `
+			SELECT id::text FROM tasks
+			WHERE status = 'running' AND lease_expires_at < now()
+			ORDER BY lease_expires_at
+			LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&taskID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+
+		var transition taskTransition
+		var status model.TaskStatus
+		var attempt int
+		err = tx.QueryRow(ctx, `
+			UPDATE tasks
+			SET attempt = attempt + 1,
+				status = CASE WHEN attempt + 1 >= $2 THEN 'dead'::task_status ELSE 'pending'::task_status END,
+				error = 'task lease expired', assigned_worker = NULL, lease_expires_at = NULL, updated_at = now()
+			WHERE id = $1 AND status = 'running'
+			RETURNING parent_id::text, run_id::text, spawn_seq, model_tier, attempt, status`, taskID, maxAttempts).
+			Scan(&transition.parentID, &transition.runID, &transition.spawnSeq, &transition.modelTier, &attempt, &status)
+		if err != nil {
+			return false, err
+		}
+
+		outcome := model.Outcome{TaskID: taskID, Attempt: attempt, Kind: model.OutcomeFailed, Error: "task lease expired"}
+		if status == model.StatusPending {
+			if err := appendEvent(ctx, tx, transition.runID, "task_retried", map[string]any{"task_id": taskID, "attempt": attempt}); err != nil {
+				return false, err
+			}
+			if err := enqueue(ctx, tx, queuedTask{id: taskID, runID: transition.runID, modelTier: transition.modelTier}); err != nil {
+				return false, err
+			}
+		} else if err := s.finishDead(ctx, tx, outcome, transition, estimate); err != nil {
+			return false, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+}
+
+// ReapStuckPending re-enqueues a task only when its prior dispatch is no
+// longer represented by an outbox row.
+func (s *Store) ReapStuckPending(ctx context.Context, age time.Duration, limit int) (int, error) {
+	return reap(ctx, limit, func() (bool, error) {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback(ctx)
+
+		var task queuedTask
+		err = tx.QueryRow(ctx, `
+			SELECT t.id::text, t.run_id::text, t.model_tier
+			FROM tasks t
+			WHERE t.status = 'pending' AND t.updated_at < now() - $1 * interval '1 second'
+				AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.task_id = t.id)
+			ORDER BY t.updated_at
+			LIMIT 1 FOR UPDATE SKIP LOCKED`, age.Seconds()).Scan(&task.id, &task.runID, &task.modelTier)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE tasks SET updated_at = now() WHERE id = $1`, task.id); err != nil {
+			return false, err
+		}
+		if err := enqueue(ctx, tx, task); err != nil {
+			return false, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+}
+
+// ReapOrphanedParents repairs a parent whose children are all terminal but
+// whose fan-in transaction was lost before it could unblock and dispatch it.
+func (s *Store) ReapOrphanedParents(ctx context.Context, limit int) (int, error) {
+	return reap(ctx, limit, func() (bool, error) {
+		tx, err := s.pool.Begin(ctx)
+		if err != nil {
+			return false, err
+		}
+		defer tx.Rollback(ctx)
+
+		var parent queuedTask
+		var spawnSeq *int
+		err = tx.QueryRow(ctx, `
+			SELECT p.id::text, p.run_id::text, p.model_tier,
+				(SELECT MAX(c.spawn_seq) FROM tasks c WHERE c.parent_id = p.id)
+			FROM tasks p
+			WHERE p.status = 'blocked'
+				AND NOT EXISTS (
+					SELECT 1 FROM tasks c
+					WHERE c.parent_id = p.id AND c.status NOT IN ('completed', 'dead')
+				)
+			ORDER BY p.updated_at
+			LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&parent.id, &parent.runID, &parent.modelTier, &spawnSeq)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE tasks SET status = 'pending', pending_children = 0, updated_at = now()
+			WHERE id = $1 AND status = 'blocked'`, parent.id); err != nil {
+			return false, err
+		}
+		if err := fillSpawnResult(ctx, tx, parent.id, spawnSeq); err != nil {
+			return false, err
+		}
+		if err := appendEvent(ctx, tx, parent.runID, "task_unblocked", map[string]any{"task_id": parent.id}); err != nil {
+			return false, err
+		}
+		if err := enqueue(ctx, tx, parent); err != nil {
+			return false, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return false, err
+		}
+		return true, nil
+	})
+}
+
+func reap(ctx context.Context, limit int, one func() (bool, error)) (int, error) {
+	if limit < 1 {
+		return 0, nil
+	}
+	count := 0
+	for count < limit {
+		found, err := one()
+		if err != nil || !found {
+			return count, err
+		}
+		count++
+	}
+	return count, nil
+}
+
 type taskTransition struct {
 	parentID  *string
 	runID     string
@@ -344,18 +502,24 @@ func fanIn(ctx context.Context, tx pgx.Tx, parentID *string, spawnSeq *int) (*qu
 	if pending != 0 || status != model.StatusPending {
 		return nil, nil
 	}
-	if spawnSeq != nil {
-		if _, err := tx.Exec(ctx, `
-			UPDATE task_events
-			SET result = (
-				SELECT jsonb_agg(jsonb_build_object('prompt', prompt, 'result', result, 'failed', status = 'dead') ORDER BY child_index)
-				FROM tasks WHERE parent_id = $1 AND spawn_seq = $2
-			)
-			WHERE task_id = $1 AND seq = $2 AND kind = 'spawn'`, *parentID, *spawnSeq); err != nil {
-			return nil, err
-		}
+	if err := fillSpawnResult(ctx, tx, *parentID, spawnSeq); err != nil {
+		return nil, err
 	}
 	return &parent, nil
+}
+
+func fillSpawnResult(ctx context.Context, tx pgx.Tx, parentID string, spawnSeq *int) error {
+	if spawnSeq == nil {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE task_events
+		SET result = (
+			SELECT jsonb_agg(jsonb_build_object('prompt', prompt, 'result', result, 'failed', status = 'dead') ORDER BY child_index)
+			FROM tasks WHERE parent_id = $1 AND spawn_seq = $2
+		)
+		WHERE task_id = $1 AND seq = $2 AND kind = 'spawn'`, parentID, *spawnSeq)
+	return err
 }
 
 func reserveBudget(ctx context.Context, tx pgx.Tx, runID string, amount int) error {

@@ -47,7 +47,6 @@ var (
 	ErrNonDeterministic = errors.New("non-determinism")
 
 	// ErrPermanent skips the attempt ladder and sends the task straight to dead.
-	// Set by an unresolvable non-idempotent tool claim.
 	ErrPermanent = errors.New("permanent")
 
 	// ErrFenced means another worker owns this task now.

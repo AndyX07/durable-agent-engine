@@ -13,13 +13,19 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-type fakeTaskStore struct{ task *model.Task }
+type fakeTaskStore struct {
+	task   *model.Task
+	status model.TaskStatus
+}
 
 func (s fakeTaskStore) ClaimTask(context.Context, string, string, time.Duration) (*model.Task, error) {
 	return s.task, nil
 }
-func (fakeTaskStore) TaskStatus(context.Context, string) (model.TaskStatus, error) {
-	return model.StatusRunning, nil
+func (s fakeTaskStore) TaskStatus(context.Context, string) (model.TaskStatus, error) {
+	if s.status == "" {
+		return model.StatusRunning, nil
+	}
+	return s.status, nil
 }
 func (fakeTaskStore) HeartbeatTask(context.Context, string, string, int, time.Duration) error {
 	return nil
@@ -35,13 +41,18 @@ func (p *fakePublisher) PublishJSON(_ context.Context, key string, value any) er
 }
 
 type fakeTaskDelivery struct {
-	body  []byte
-	acked bool
+	body        []byte
+	acked       bool
+	nacked      bool
+	nackRequeue bool
 }
 
-func (d *fakeTaskDelivery) Ack(bool) error      { d.acked = true; return nil }
-func (*fakeTaskDelivery) Nack(bool, bool) error { return nil }
-func (d *fakeTaskDelivery) Body() []byte        { return d.body }
+func (d *fakeTaskDelivery) Ack(bool) error { d.acked = true; return nil }
+func (d *fakeTaskDelivery) Nack(_ bool, requeue bool) error {
+	d.nacked, d.nackRequeue = true, requeue
+	return nil
+}
+func (d *fakeTaskDelivery) Body() []byte { return d.body }
 
 type recordingModel struct {
 	messages []llm.Message
@@ -138,4 +149,27 @@ func TestProcessorOnlyOffersSpawnBelowDepthLimit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProcessorDeadLettersTerminalDuplicate(t *testing.T) {
+	dispatch, err := json.Marshal(model.Dispatch{TaskID: "task-1"})
+	require.NoError(t, err)
+	delivery := &fakeTaskDelivery{body: dispatch}
+	processor := Processor{Store: fakeTaskStore{status: model.StatusCompleted}, WorkerID: "worker-1"}
+
+	processor.Handle(context.Background(), delivery)
+	require.True(t, delivery.nacked)
+	require.False(t, delivery.nackRequeue)
+	require.False(t, delivery.acked)
+}
+
+func TestProcessorAcknowledgesNonterminalDuplicate(t *testing.T) {
+	dispatch, err := json.Marshal(model.Dispatch{TaskID: "task-1"})
+	require.NoError(t, err)
+	delivery := &fakeTaskDelivery{body: dispatch}
+	processor := Processor{Store: fakeTaskStore{status: model.StatusRunning}, WorkerID: "worker-1"}
+
+	processor.Handle(context.Background(), delivery)
+	require.True(t, delivery.acked)
+	require.False(t, delivery.nacked)
 }
