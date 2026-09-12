@@ -1,0 +1,7 @@
+.git
+.github
+.workspace
+bin
+deploy/.env
+IMPLEMENTATION.md
+CHECKLIST.md

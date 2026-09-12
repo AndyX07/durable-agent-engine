@@ -10,10 +10,15 @@ import (
 	"strings"
 
 	"github.com/AndyX07/durable-agent-engine/internal/model"
+	"github.com/AndyX07/durable-agent-engine/internal/store"
 )
 
 type RunCreator interface {
 	CreateRun(context.Context, string, int) (model.Run, error)
+}
+
+type RunReader interface {
+	RunStatus(context.Context, string) (model.RunStatusView, error)
 }
 
 func RunsHandler(runs RunCreator, workspaceRoot string, budget int) http.Handler {
@@ -49,5 +54,31 @@ func RunsHandler(runs RunCreator, workspaceRoot string, budget int) http.Handler
 		}{RunID: run.ID}); err != nil && !errors.Is(err, context.Canceled) {
 			return
 		}
+	})
+}
+
+func RunHandler(runs RunReader) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		runID := r.PathValue("id")
+		if runID == "" {
+			http.Error(w, "run ID is required", http.StatusBadRequest)
+			return
+		}
+		view, err := runs.RunStatus(r.Context(), runID)
+		if errors.Is(err, store.ErrTaskNotFound) {
+			http.Error(w, "run not found", http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			http.Error(w, "run unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(view)
 	})
 }

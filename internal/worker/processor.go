@@ -80,7 +80,11 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 	defer stopHeartbeat()
 	go p.heartbeat(hbCtx, abandon, task)
 
-	step, err := p.Model.Step(agentCtx, task.ModelTier, []llm.Message{{Role: llm.RoleUser, Content: task.Prompt}}, nil)
+	messages := []llm.Message{
+		{Role: llm.RoleSystem, Content: "Answer the user's request directly. Do not delegate work unless the task explicitly requires decomposition."},
+		{Role: llm.RoleUser, Content: task.Prompt},
+	}
+	step, err := p.Model.Step(agentCtx, task.ModelTier, task.RunID, messages, []llm.ToolSpec{llm.SpawnTool()}, nil)
 	if err != nil {
 		p.logf("model task %s: %v", task.ID, err)
 		_ = delivery.Nack(false, true)

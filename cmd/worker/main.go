@@ -41,8 +41,15 @@ func main() {
 	go func() {
 		heartbeats <- worker.RunHeartbeats(ctx, db, cfg.WorkerID, cfg.WorkerTiers, func() int { return int(inFlight.Load()) }, cfg.Heartbeat)
 	}()
+	var modelClient llm.Model = llm.NewScripted(nil, nil)
+	if cfg.DeepSeekAPIKey != "" {
+		modelClient = llm.NewDeepSeek(cfg.DeepSeekAPIKey, cfg.DeepSeekBaseURL)
+		log.Printf("worker using DeepSeek model client")
+	} else {
+		log.Printf("DEEPSEEK_API_KEY is unset; worker using scripted model")
+	}
 	processor := worker.Processor{
-		Store: db, Publisher: queue, Model: llm.NewScripted(nil, nil), WorkerID: cfg.WorkerID,
+		Store: db, Publisher: queue, Model: modelClient, WorkerID: cfg.WorkerID,
 		Lease: cfg.Lease, HeartbeatInterval: cfg.Heartbeat, InFlight: &inFlight, Slot: slot, Logger: log.Default(),
 	}
 	for _, tier := range cfg.WorkerTiers {

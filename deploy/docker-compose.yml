@@ -64,6 +64,140 @@ services:
       timeout: 10s
       retries: 15
 
+  migrate:
+    image: migrate/migrate:v4.19.1
+    container_name: dae-migrate
+    volumes:
+      - ../migrations:/migrations:ro
+    command:
+      - "-path=/migrations"
+      - "-database=postgres://dae:dae@postgres:5432/dae?sslmode=disable"
+      - up
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  workspace-init:
+    image: alpine:3.21
+    container_name: dae-workspace-init
+    user: "0:0"
+    command: ["/bin/sh", "-c", "mkdir -p /data/workspace && chown -R 10001:10001 /data/workspace"]
+    volumes:
+      - workspace:/data/workspace
+
+  coordinator:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    image: dae-app:local
+    container_name: dae-coordinator
+    restart: on-failure
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://dae:dae@postgres:5432/dae?sslmode=disable
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      KAFKA_BROKERS: redpanda:9092
+      REDIS_URL: redis://redis:6379/0
+      WORKSPACE_ROOT: /data/workspace
+      HTTP_ADDR: :8080
+    command: ["/app/coordinator"]
+    ports:
+      - "8080:8080"
+    volumes:
+      - workspace:/data/workspace
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      workspace-init:
+        condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
+
+  worker-1:
+    image: dae-app:local
+    container_name: dae-worker-1
+    restart: on-failure
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://dae:dae@postgres:5432/dae?sslmode=disable
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      KAFKA_BROKERS: redpanda:9092
+      REDIS_URL: redis://redis:6379/0
+      WORKSPACE_ROOT: /data/workspace
+      WORKER_ID: worker-1
+      WORKER_TIERS: flash,pro
+    command: ["/app/worker"]
+    volumes:
+      - workspace:/data/workspace
+    depends_on:
+      coordinator:
+        condition: service_started
+
+  worker-2:
+    image: dae-app:local
+    container_name: dae-worker-2
+    restart: on-failure
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://dae:dae@postgres:5432/dae?sslmode=disable
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      KAFKA_BROKERS: redpanda:9092
+      REDIS_URL: redis://redis:6379/0
+      WORKSPACE_ROOT: /data/workspace
+      WORKER_ID: worker-2
+      WORKER_TIERS: flash,pro
+    command: ["/app/worker"]
+    volumes:
+      - workspace:/data/workspace
+    depends_on:
+      coordinator:
+        condition: service_started
+
+  worker-3:
+    image: dae-app:local
+    container_name: dae-worker-3
+    restart: on-failure
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://dae:dae@postgres:5432/dae?sslmode=disable
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      KAFKA_BROKERS: redpanda:9092
+      REDIS_URL: redis://redis:6379/0
+      WORKSPACE_ROOT: /data/workspace
+      WORKER_ID: worker-3
+      WORKER_TIERS: flash,pro
+    command: ["/app/worker"]
+    volumes:
+      - workspace:/data/workspace
+    depends_on:
+      coordinator:
+        condition: service_started
+
+  worker-4:
+    image: dae-app:local
+    container_name: dae-worker-4
+    restart: on-failure
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgres://dae:dae@postgres:5432/dae?sslmode=disable
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      KAFKA_BROKERS: redpanda:9092
+      REDIS_URL: redis://redis:6379/0
+      WORKSPACE_ROOT: /data/workspace
+      WORKER_ID: worker-4
+      WORKER_TIERS: flash,pro
+    command: ["/app/worker"]
+    volumes:
+      - workspace:/data/workspace
+    depends_on:
+      coordinator:
+        condition: service_started
+
 volumes:
   pgdata:
   redpanda:

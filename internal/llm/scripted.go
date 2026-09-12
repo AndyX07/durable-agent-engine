@@ -21,7 +21,7 @@ func NewScripted(steps []Step, err error) *Scripted {
 	return &Scripted{steps: steps, err: err}
 }
 
-func (s *Scripted) Step(ctx context.Context, _ string, _ []Message, onToken func(string)) (Step, error) {
+func (s *Scripted) Step(ctx context.Context, _, _ string, _ []Message, _ []ToolSpec, onToken func(string)) (Step, error) {
 	if err := ctx.Err(); err != nil {
 		return Step{}, err
 	}
