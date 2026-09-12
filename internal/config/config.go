@@ -126,6 +126,18 @@ func (c Config) validate() error {
 		return fmt.Errorf("SEM_TTL_SECONDS (%s) should be at least LEASE_SECONDS (%s)",
 			c.SemTTL, c.Lease)
 	}
+	if c.MaxAttempts < 1 {
+		return fmt.Errorf("MAX_ATTEMPTS must be at least 1")
+	}
+	if c.MaxChildren < 1 {
+		return fmt.Errorf("MAX_CHILDREN must be at least 1")
+	}
+	if c.MaxDepth < 0 {
+		return fmt.Errorf("MAX_DEPTH cannot be negative")
+	}
+	if c.EstTokensPerTask <= 0 {
+		return fmt.Errorf("EST_TOKENS_PER_TASK must be positive")
+	}
 	for _, t := range c.WorkerTiers {
 		if t != "flash" && t != "pro" {
 			return fmt.Errorf("WORKER_TIERS: unknown tier %q (want flash or pro)", t)

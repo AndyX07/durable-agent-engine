@@ -47,7 +47,10 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	applier := coord.ResultApplier{Store: db, Logger: log.Default()}
+	applier := coord.ResultApplier{
+		Store: db, MaxAttempts: cfg.MaxAttempts, MaxChildren: cfg.MaxChildren,
+		MaxDepth: cfg.MaxDepth, EstTokensPerTask: cfg.EstTokensPerTask, Logger: log.Default(),
+	}
 	go func() {
 		for delivery := range results {
 			applier.Apply(ctx, broker.Delivery{Delivery: delivery})

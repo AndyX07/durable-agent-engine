@@ -49,7 +49,7 @@ func TestDeepSeekMapsSpawnToolCallToChildren(t *testing.T) {
 	defer server.Close()
 
 	client := NewDeepSeekWithClient("test-key", server.URL, &http.Client{Timeout: time.Second})
-	step, err := client.Step(context.Background(), "pro", "run-1", nil, []ToolSpec{SpawnTool()}, nil)
+	step, err := client.Step(context.Background(), "pro", "run-1", nil, []ToolSpec{SpawnTool(5)}, nil)
 	require.NoError(t, err)
 	require.Nil(t, step.ToolCall)
 	require.Equal(t, []ChildSpec{{Prompt: "research", ModelTier: "flash"}}, step.Children)

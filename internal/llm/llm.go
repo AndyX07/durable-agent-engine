@@ -3,6 +3,9 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+
+	"github.com/AndyX07/durable-agent-engine/internal/model"
 )
 
 type Role string
@@ -26,15 +29,18 @@ type ToolSpec struct {
 	Schema      json.RawMessage `json:"parameters"`
 }
 
-func SpawnTool() ToolSpec {
+func SpawnTool(maxChildren int) ToolSpec {
+	if maxChildren < 1 {
+		maxChildren = 1
+	}
 	return ToolSpec{
 		Name:        "spawn",
-		Description: "Delegate independent subtasks to child agents.",
-		Schema: json.RawMessage(`{
+		Description: fmt.Sprintf("Delegate 1 to %d independent subtasks to child agents.", maxChildren),
+		Schema: json.RawMessage(fmt.Sprintf(`{
 			"type":"object",
-			"properties":{"children":{"type":"array","items":{"type":"object","properties":{"prompt":{"type":"string"},"model_tier":{"type":"string","enum":["flash","pro"]}},"required":["prompt","model_tier"]}}},
+			"properties":{"children":{"type":"array","minItems":1,"maxItems":%d,"items":{"type":"object","properties":{"prompt":{"type":"string","minLength":1},"model_tier":{"type":"string","enum":["flash","pro"]}},"required":["prompt","model_tier"]}}},
 			"required":["children"]
-		}`),
+		}`, maxChildren)),
 	}
 }
 
@@ -56,10 +62,7 @@ type ToolCall struct {
 	Args json.RawMessage
 }
 
-type ChildSpec struct {
-	Prompt    string `json:"prompt"`
-	ModelTier string `json:"model_tier"`
-}
+type ChildSpec = model.ChildSpec
 
 type Model interface {
 	Step(ctx context.Context, tier, runID string, messages []Message, tools []ToolSpec, onToken func(string)) (Step, error)

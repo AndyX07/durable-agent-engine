@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"sync/atomic"
 	"time"
@@ -35,6 +36,8 @@ type Processor struct {
 	WorkerID          string
 	Lease             time.Duration
 	HeartbeatInterval time.Duration
+	MaxChildren       int
+	MaxDepth          int
 	InFlight          *atomic.Int32
 	Slot              chan struct{}
 	Logger            *log.Logger
@@ -80,14 +83,25 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 	defer stopHeartbeat()
 	go p.heartbeat(hbCtx, abandon, task)
 
+	system := "Answer directly when sufficient."
+	tools := []llm.ToolSpec(nil)
+	if task.Depth < p.MaxDepth {
+		system += fmt.Sprintf(" You are at task depth %d of %d. You may use spawn only for independent subtasks, with between 1 and %d children.", task.Depth, p.MaxDepth, p.MaxChildren)
+		tools = []llm.ToolSpec{llm.SpawnTool(p.MaxChildren)}
+	} else {
+		system += fmt.Sprintf(" You are at the maximum task depth (%d), so do not delegate or call spawn.", p.MaxDepth)
+	}
 	messages := []llm.Message{
-		{Role: llm.RoleSystem, Content: "Answer the user's request directly. Do not delegate work unless the task explicitly requires decomposition."},
+		{Role: llm.RoleSystem, Content: system},
 		{Role: llm.RoleUser, Content: task.Prompt},
 	}
-	step, err := p.Model.Step(agentCtx, task.ModelTier, task.RunID, messages, []llm.ToolSpec{llm.SpawnTool()}, nil)
+	step, err := p.Model.Step(agentCtx, task.ModelTier, task.RunID, messages, tools, nil)
 	if err != nil {
 		p.logf("model task %s: %v", task.ID, err)
-		_ = delivery.Nack(false, true)
+		p.publishOutcome(ctx, delivery, model.Outcome{
+			TaskID: task.ID, RunID: task.RunID, Attempt: task.Attempt, WorkerID: p.WorkerID,
+			Kind: model.OutcomeFailed, Permanent: errors.Is(err, model.ErrPermanent), Error: err.Error(),
+		})
 		return
 	}
 	outcome := model.Outcome{
@@ -95,8 +109,17 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 		Kind: model.OutcomeCompleted, Result: step.Result,
 		Usage: model.Usage{PromptTokens: step.Usage.PromptTokens, CompletionTokens: step.Usage.CompletionTokens, CachedTokens: step.Usage.CachedTokens},
 	}
+	if len(step.Children) > 0 {
+		outcome.Kind = model.OutcomeSpawned
+		outcome.Result = ""
+		outcome.Children = step.Children
+	}
+	p.publishOutcome(ctx, delivery, outcome)
+}
+
+func (p Processor) publishOutcome(ctx context.Context, delivery TaskDelivery, outcome model.Outcome) {
 	if err := p.Publisher.PublishJSON(ctx, "results", outcome); err != nil {
-		p.logf("publish result for task %s: %v", task.ID, err)
+		p.logf("publish %s outcome for task %s: %v", outcome.Kind, outcome.TaskID, err)
 		_ = delivery.Nack(false, true)
 		return
 	}

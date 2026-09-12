@@ -10,8 +10,10 @@ import (
 	"github.com/AndyX07/durable-agent-engine/internal/store"
 )
 
-type CompletionApplier interface {
-	ApplyCompleted(context.Context, model.Outcome) (bool, error)
+type OutcomeApplier interface {
+	ApplyCompleted(context.Context, model.Outcome, int) (bool, error)
+	ApplySpawned(context.Context, model.Outcome, int, int, int) (bool, error)
+	ApplyFailed(context.Context, model.Outcome, int, int) (bool, error)
 }
 
 type Delivery interface {
@@ -21,17 +23,39 @@ type Delivery interface {
 }
 
 type ResultApplier struct {
-	Store  CompletionApplier
-	Logger *log.Logger
+	Store            OutcomeApplier
+	MaxAttempts      int
+	MaxChildren      int
+	MaxDepth         int
+	EstTokensPerTask int
+	Logger           *log.Logger
 }
 
 func (a ResultApplier) Apply(ctx context.Context, delivery Delivery) {
 	var outcome model.Outcome
-	if err := json.Unmarshal(delivery.Body(), &outcome); err != nil || outcome.Kind != model.OutcomeCompleted || outcome.TaskID == "" {
+	if err := json.Unmarshal(delivery.Body(), &outcome); err != nil || outcome.TaskID == "" {
 		_ = delivery.Nack(false, false)
 		return
 	}
-	applied, err := a.Store.ApplyCompleted(ctx, outcome)
+	var (
+		applied bool
+		err     error
+	)
+	switch outcome.Kind {
+	case model.OutcomeCompleted:
+		applied, err = a.Store.ApplyCompleted(ctx, outcome, a.EstTokensPerTask)
+	case model.OutcomeSpawned:
+		if len(outcome.Children) == 0 {
+			_ = delivery.Nack(false, false)
+			return
+		}
+		applied, err = a.Store.ApplySpawned(ctx, outcome, a.MaxDepth, a.MaxChildren, a.EstTokensPerTask)
+	case model.OutcomeFailed:
+		applied, err = a.Store.ApplyFailed(ctx, outcome, a.MaxAttempts, a.EstTokensPerTask)
+	default:
+		_ = delivery.Nack(false, false)
+		return
+	}
 	if errors.Is(err, store.ErrTaskNotFound) {
 		_ = delivery.Nack(false, false)
 		return

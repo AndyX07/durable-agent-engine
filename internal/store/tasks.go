@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/AndyX07/durable-agent-engine/internal/model"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -25,8 +27,8 @@ func (s *Store) ClaimTask(ctx context.Context, taskID, workerID string, lease ti
 		UPDATE tasks SET status = 'running', assigned_worker = $2,
 			lease_expires_at = now() + $3 * interval '1 second', updated_at = now()
 		WHERE id = $1 AND status = 'pending'
-		RETURNING id::text, run_id::text, prompt, model_tier, attempt, status, assigned_worker, lease_expires_at`,
-		taskID, workerID, lease.Seconds()).Scan(&task.ID, &task.RunID, &task.Prompt, &task.ModelTier, &task.Attempt, &task.Status, &task.AssignedTo, &task.LeaseExpiry)
+		RETURNING id::text, run_id::text, prompt, model_tier, depth, attempt, status, assigned_worker, lease_expires_at`,
+		taskID, workerID, lease.Seconds()).Scan(&task.ID, &task.RunID, &task.Prompt, &task.ModelTier, &task.Depth, &task.Attempt, &task.Status, &task.AssignedTo, &task.LeaseExpiry)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -34,15 +36,7 @@ func (s *Store) ClaimTask(ctx context.Context, taskID, workerID string, lease ti
 		return nil, err
 	}
 
-	var seq int64
-	if err := tx.QueryRow(ctx, `UPDATE runs SET next_seq = next_seq + 1 WHERE id = $1 RETURNING next_seq`, task.RunID).Scan(&seq); err != nil {
-		return nil, err
-	}
-	payload, err := json.Marshal(map[string]any{"task_id": task.ID, "worker_id": workerID, "attempt": task.Attempt})
-	if err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO events (run_id, seq, type, payload) VALUES ($1, $2, 'task_started', $3)`, task.RunID, seq, payload); err != nil {
+	if err := appendEvent(ctx, tx, task.RunID, "task_started", map[string]any{"task_id": task.ID, "worker_id": workerID, "attempt": task.Attempt}); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -73,11 +67,18 @@ func (s *Store) HeartbeatTask(ctx context.Context, taskID, workerID string, atte
 	return nil
 }
 
-// ApplyCompleted transitions only a currently owned task. applied=false means a
-// valid stale outcome was fenced; ErrTaskNotFound identifies a poison outcome.
-func (s *Store) ApplyCompleted(ctx context.Context, outcome model.Outcome) (applied bool, err error) {
+type taskTransition struct {
+	parentID  *string
+	runID     string
+	spawnSeq  *int
+	modelTier string
+}
+
+// ApplyCompleted records a terminal success and, when it is a child, atomically
+// decrements its parent's current spawn round.
+func (s *Store) ApplyCompleted(ctx context.Context, outcome model.Outcome, estimate int) (bool, error) {
 	if outcome.Kind != model.OutcomeCompleted {
-		return false, fmt.Errorf("unknown outcome kind %q", outcome.Kind)
+		return false, fmt.Errorf("unexpected completed outcome kind %q", outcome.Kind)
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -85,44 +86,38 @@ func (s *Store) ApplyCompleted(ctx context.Context, outcome model.Outcome) (appl
 	}
 	defer tx.Rollback(ctx)
 
-	var runID string
+	var transition taskTransition
 	err = tx.QueryRow(ctx, `
 		UPDATE tasks SET status = 'completed', result = $3, updated_at = now()
 		WHERE id = $1 AND attempt = $2 AND status = 'running'
-		RETURNING run_id::text`, outcome.TaskID, outcome.Attempt, outcome.Result).Scan(&runID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id = $1)`, outcome.TaskID).Scan(&exists); err != nil {
-			return false, err
-		}
-		if !exists {
-			return false, ErrTaskNotFound
-		}
-		return false, nil
+		RETURNING parent_id::text, run_id::text, spawn_seq, model_tier`, outcome.TaskID, outcome.Attempt, outcome.Result).
+		Scan(&transition.parentID, &transition.runID, &transition.spawnSeq, &transition.modelTier)
+	if err != nil {
+		return s.fencedOrMissing(ctx, tx, outcome.TaskID, err)
 	}
+
+	unblocked, err := fanIn(ctx, tx, transition.parentID, transition.spawnSeq)
 	if err != nil {
 		return false, err
 	}
-
-	if _, err := tx.Exec(ctx, `UPDATE runs SET status = 'completed', completed_at = now(), tokens_used = tokens_used + $2, token_budget_remaining = token_budget_remaining - $2 WHERE id = $1`, runID, outcome.Usage.Total()); err != nil {
+	if err := reconcileBudget(ctx, tx, transition.runID, outcome.Usage.Total(), reservedEstimate(transition, estimate)); err != nil {
 		return false, err
 	}
-	for _, event := range []struct {
-		kind    string
-		payload map[string]any
-	}{
-		{"task_completed", map[string]any{"task_id": outcome.TaskID, "attempt": outcome.Attempt}},
-		{"run_completed", map[string]any{"task_id": outcome.TaskID}},
-	} {
-		var seq int64
-		if err := tx.QueryRow(ctx, `UPDATE runs SET next_seq = next_seq + 1 WHERE id = $1 RETURNING next_seq`, runID).Scan(&seq); err != nil {
+	if err := appendEvent(ctx, tx, transition.runID, "task_completed", map[string]any{"task_id": outcome.TaskID, "attempt": outcome.Attempt}); err != nil {
+		return false, err
+	}
+	if transition.parentID == nil {
+		if _, err := tx.Exec(ctx, `UPDATE runs SET status = 'completed', completed_at = now() WHERE id = $1`, transition.runID); err != nil {
 			return false, err
 		}
-		payload, err := json.Marshal(event.payload)
-		if err != nil {
+		if err := appendEvent(ctx, tx, transition.runID, "run_completed", map[string]any{"task_id": outcome.TaskID}); err != nil {
 			return false, err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO events (run_id, seq, type, payload) VALUES ($1, $2, $3, $4)`, runID, seq, event.kind, payload); err != nil {
+	} else if unblocked != nil {
+		if err := appendEvent(ctx, tx, transition.runID, "task_unblocked", map[string]any{"task_id": unblocked.id}); err != nil {
+			return false, err
+		}
+		if err := enqueue(ctx, tx, *unblocked); err != nil {
 			return false, err
 		}
 	}
@@ -130,4 +125,317 @@ func (s *Store) ApplyCompleted(ctx context.Context, outcome model.Outcome) (appl
 		return false, err
 	}
 	return true, nil
+}
+
+// ApplySpawned blocks a parent, creates its ordered children, reserves their
+// estimated budget, and durably queues every child in the same transaction.
+func (s *Store) ApplySpawned(ctx context.Context, outcome model.Outcome, maxDepth, maxChildren, estimate int) (bool, error) {
+	if outcome.Kind != model.OutcomeSpawned {
+		return false, fmt.Errorf("unexpected spawned outcome kind %q", outcome.Kind)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+
+	var depth int
+	var runID string
+	err = tx.QueryRow(ctx, `
+		UPDATE tasks SET status = 'blocked', updated_at = now()
+		WHERE id = $1 AND attempt = $2 AND status = 'running'
+		RETURNING depth, run_id::text`, outcome.TaskID, outcome.Attempt).Scan(&depth, &runID)
+	if err != nil {
+		defer tx.Rollback(ctx)
+		return s.fencedOrMissing(ctx, tx, outcome.TaskID, err)
+	}
+
+	if reason := spawnRejection(outcome.Children, depth, maxDepth, maxChildren); reason != "" {
+		_ = tx.Rollback(ctx)
+		return s.applyPermanentDead(ctx, outcome, reason, estimate)
+	}
+
+	spawnSeq, err := nextSpawnSeq(ctx, tx, outcome.TaskID, outcome.SpawnSeq)
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return false, err
+	}
+	children := make([]queuedTask, 0, len(outcome.Children))
+	for index, child := range outcome.Children {
+		id := uuid.NewString()
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO tasks (id, run_id, parent_id, spawn_seq, child_index, prompt, status, depth, model_tier)
+			VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)`,
+			id, runID, outcome.TaskID, spawnSeq, index, child.Prompt, depth+1, child.ModelTier); err != nil {
+			_ = tx.Rollback(ctx)
+			return false, err
+		}
+		children = append(children, queuedTask{id: id, runID: runID, modelTier: child.ModelTier, index: index})
+	}
+	if _, err := tx.Exec(ctx, `UPDATE tasks SET pending_children = $2, updated_at = now() WHERE id = $1`, outcome.TaskID, len(children)); err != nil {
+		_ = tx.Rollback(ctx)
+		return false, err
+	}
+	if err := reserveBudget(ctx, tx, runID, len(children)*estimate); err != nil {
+		_ = tx.Rollback(ctx)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return s.applyPermanentDead(ctx, outcome, "token budget exhausted", estimate)
+		}
+		return false, err
+	}
+	if err := reconcileBudget(ctx, tx, runID, outcome.Usage.Total(), 0); err != nil {
+		_ = tx.Rollback(ctx)
+		return false, err
+	}
+	for _, child := range children {
+		if err := appendEvent(ctx, tx, runID, "task_created", map[string]any{"task_id": child.id, "parent_id": outcome.TaskID, "child_index": child.index}); err != nil {
+			_ = tx.Rollback(ctx)
+			return false, err
+		}
+		if err := enqueue(ctx, tx, child); err != nil {
+			_ = tx.Rollback(ctx)
+			return false, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ApplyFailed retries a transient failure or makes it terminal after the retry
+// budget is exhausted. Permanent failures skip the retry ladder.
+func (s *Store) ApplyFailed(ctx context.Context, outcome model.Outcome, maxAttempts, estimate int) (bool, error) {
+	if outcome.Kind != model.OutcomeFailed {
+		return false, fmt.Errorf("unexpected failed outcome kind %q", outcome.Kind)
+	}
+	if outcome.Permanent {
+		return s.applyPermanentDead(ctx, outcome, outcome.Error, estimate)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+
+	var transition taskTransition
+	var status model.TaskStatus
+	err = tx.QueryRow(ctx, `
+		UPDATE tasks
+		SET attempt = attempt + 1,
+			status = CASE WHEN attempt + 1 >= $3 THEN 'dead'::task_status ELSE 'pending'::task_status END,
+			error = $4, assigned_worker = NULL, lease_expires_at = NULL, updated_at = now()
+		WHERE id = $1 AND attempt = $2 AND status = 'running'
+		RETURNING parent_id::text, run_id::text, spawn_seq, model_tier, status`,
+		outcome.TaskID, outcome.Attempt, maxAttempts, outcome.Error).
+		Scan(&transition.parentID, &transition.runID, &transition.spawnSeq, &transition.modelTier, &status)
+	if err != nil {
+		return s.fencedOrMissing(ctx, tx, outcome.TaskID, err)
+	}
+
+	if status == model.StatusPending {
+		if err := reconcileBudget(ctx, tx, transition.runID, outcome.Usage.Total(), 0); err != nil {
+			return false, err
+		}
+		if err := appendEvent(ctx, tx, transition.runID, "task_retried", map[string]any{"task_id": outcome.TaskID, "attempt": outcome.Attempt + 1}); err != nil {
+			return false, err
+		}
+		if err := enqueue(ctx, tx, queuedTask{id: outcome.TaskID, runID: transition.runID, modelTier: transition.modelTier}); err != nil {
+			return false, err
+		}
+	} else {
+		if err := s.finishDead(ctx, tx, outcome, transition, estimate); err != nil {
+			return false, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) applyPermanentDead(ctx context.Context, outcome model.Outcome, reason string, estimate int) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	var transition taskTransition
+	err = tx.QueryRow(ctx, `
+		UPDATE tasks SET status = 'dead', error = $3, assigned_worker = NULL, lease_expires_at = NULL, updated_at = now()
+		WHERE id = $1 AND attempt = $2 AND status IN ('running', 'blocked')
+		RETURNING parent_id::text, run_id::text, spawn_seq, model_tier`, outcome.TaskID, outcome.Attempt, reason).
+		Scan(&transition.parentID, &transition.runID, &transition.spawnSeq, &transition.modelTier)
+	if err != nil {
+		return s.fencedOrMissing(ctx, tx, outcome.TaskID, err)
+	}
+	if err := s.finishDead(ctx, tx, outcome, transition, estimate); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) finishDead(ctx context.Context, tx pgx.Tx, outcome model.Outcome, transition taskTransition, estimate int) error {
+	unblocked, err := fanIn(ctx, tx, transition.parentID, transition.spawnSeq)
+	if err != nil {
+		return err
+	}
+	if err := reconcileBudget(ctx, tx, transition.runID, outcome.Usage.Total(), reservedEstimate(transition, estimate)); err != nil {
+		return err
+	}
+	if err := appendEvent(ctx, tx, transition.runID, "task_dead", map[string]any{"task_id": outcome.TaskID, "attempt": outcome.Attempt, "error": outcome.Error}); err != nil {
+		return err
+	}
+	if transition.parentID == nil {
+		if _, err := tx.Exec(ctx, `UPDATE runs SET status = 'failed', completed_at = now() WHERE id = $1`, transition.runID); err != nil {
+			return err
+		}
+		return appendEvent(ctx, tx, transition.runID, "run_failed", map[string]any{"task_id": outcome.TaskID})
+	}
+	if unblocked == nil {
+		return nil
+	}
+	if err := appendEvent(ctx, tx, transition.runID, "task_unblocked", map[string]any{"task_id": unblocked.id}); err != nil {
+		return err
+	}
+	return enqueue(ctx, tx, *unblocked)
+}
+
+type queuedTask struct {
+	id        string
+	runID     string
+	modelTier string
+	index     int
+}
+
+func enqueue(ctx context.Context, tx pgx.Tx, task queuedTask) error {
+	payload, err := json.Marshal(model.Dispatch{TaskID: task.id, RunID: task.runID, ModelTier: task.modelTier})
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO outbox (routing_key, task_id, payload) VALUES ($1, $2, $3)`, "tasks."+task.modelTier, task.id, payload)
+	return err
+}
+
+func fanIn(ctx context.Context, tx pgx.Tx, parentID *string, spawnSeq *int) (*queuedTask, error) {
+	if parentID == nil {
+		return nil, nil
+	}
+	var pending int
+	var status model.TaskStatus
+	var parent queuedTask
+	err := tx.QueryRow(ctx, `
+		UPDATE tasks
+		SET pending_children = pending_children - 1,
+			status = CASE WHEN pending_children - 1 = 0 THEN 'pending'::task_status ELSE status END,
+			updated_at = now()
+		WHERE id = $1 AND pending_children > 0
+		RETURNING pending_children, status, id::text, run_id::text, model_tier`, *parentID).
+		Scan(&pending, &status, &parent.id, &parent.runID, &parent.modelTier)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("parent %s has no pending children", *parentID)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if pending != 0 || status != model.StatusPending {
+		return nil, nil
+	}
+	if spawnSeq != nil {
+		if _, err := tx.Exec(ctx, `
+			UPDATE task_events
+			SET result = (
+				SELECT jsonb_agg(jsonb_build_object('prompt', prompt, 'result', result, 'failed', status = 'dead') ORDER BY child_index)
+				FROM tasks WHERE parent_id = $1 AND spawn_seq = $2
+			)
+			WHERE task_id = $1 AND seq = $2 AND kind = 'spawn'`, *parentID, *spawnSeq); err != nil {
+			return nil, err
+		}
+	}
+	return &parent, nil
+}
+
+func reserveBudget(ctx context.Context, tx pgx.Tx, runID string, amount int) error {
+	var remaining int
+	err := tx.QueryRow(ctx, `
+		UPDATE runs SET token_budget_remaining = token_budget_remaining - $2
+		WHERE id = $1 AND token_budget_remaining >= $2
+		RETURNING token_budget_remaining`, runID, amount).Scan(&remaining)
+	return err
+}
+
+func reconcileBudget(ctx context.Context, tx pgx.Tx, runID string, actual, estimate int) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE runs
+		SET tokens_used = tokens_used + $2,
+			token_budget_remaining = token_budget_remaining + ($3 - $2)
+		WHERE id = $1`, runID, actual, estimate)
+	return err
+}
+
+func reservedEstimate(transition taskTransition, estimate int) int {
+	if transition.parentID == nil {
+		return 0
+	}
+	return estimate
+}
+
+func appendEvent(ctx context.Context, tx pgx.Tx, runID, kind string, payload any) error {
+	var seq int64
+	if err := tx.QueryRow(ctx, `UPDATE runs SET next_seq = next_seq + 1 WHERE id = $1 RETURNING next_seq`, runID).Scan(&seq); err != nil {
+		return err
+	}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO events (run_id, seq, type, payload) VALUES ($1, $2, $3, $4)`, runID, seq, kind, encoded)
+	return err
+}
+
+func nextSpawnSeq(ctx context.Context, tx pgx.Tx, parentID string, requested int) (int, error) {
+	if requested > 0 {
+		return requested, nil
+	}
+	var next int
+	err := tx.QueryRow(ctx, `SELECT COALESCE(MAX(spawn_seq), -1) + 1 FROM tasks WHERE parent_id = $1`, parentID).Scan(&next)
+	return next, err
+}
+
+func spawnRejection(children []model.ChildSpec, depth, maxDepth, maxChildren int) string {
+	if len(children) == 0 {
+		return "spawn requires at least one child"
+	}
+	if depth+1 > maxDepth {
+		return fmt.Sprintf("maximum depth %d exceeded", maxDepth)
+	}
+	if len(children) > maxChildren {
+		return fmt.Sprintf("maximum children %d exceeded", maxChildren)
+	}
+	for _, child := range children {
+		if strings.TrimSpace(child.Prompt) == "" {
+			return "child prompt is required"
+		}
+		if child.ModelTier != "flash" && child.ModelTier != "pro" {
+			return fmt.Sprintf("unknown child model tier %q", child.ModelTier)
+		}
+	}
+	return ""
+}
+
+func (s *Store) fencedOrMissing(ctx context.Context, tx pgx.Tx, taskID string, cause error) (bool, error) {
+	if !errors.Is(cause, pgx.ErrNoRows) {
+		return false, cause
+	}
+	var exists bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id = $1)`, taskID).Scan(&exists); err != nil {
+		return false, err
+	}
+	if !exists {
+		return false, ErrTaskNotFound
+	}
+	return false, nil
 }

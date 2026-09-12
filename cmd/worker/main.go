@@ -50,7 +50,8 @@ func main() {
 	}
 	processor := worker.Processor{
 		Store: db, Publisher: queue, Model: modelClient, WorkerID: cfg.WorkerID,
-		Lease: cfg.Lease, HeartbeatInterval: cfg.Heartbeat, InFlight: &inFlight, Slot: slot, Logger: log.Default(),
+		Lease: cfg.Lease, HeartbeatInterval: cfg.Heartbeat, MaxChildren: cfg.MaxChildren, MaxDepth: cfg.MaxDepth,
+		InFlight: &inFlight, Slot: slot, Logger: log.Default(),
 	}
 	for _, tier := range cfg.WorkerTiers {
 		deliveries, err := queue.Consume("tasks." + tier)

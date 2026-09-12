@@ -18,6 +18,7 @@ type Task struct {
 	RunID       string
 	Prompt      string
 	ModelTier   string
+	Depth       int
 	Attempt     int
 	Status      TaskStatus
 	AssignedTo  string
@@ -44,17 +45,32 @@ func (u Usage) Total() int {
 
 type OutcomeKind string
 
-const OutcomeCompleted OutcomeKind = "completed"
+const (
+	OutcomeCompleted OutcomeKind = "completed"
+	OutcomeSpawned   OutcomeKind = "spawned"
+	OutcomeFailed    OutcomeKind = "failed"
+)
+
+// ChildSpec is a requested child task. Its order is meaningful: fan-in returns
+// child results in child-index order.
+type ChildSpec struct {
+	Prompt    string `json:"prompt"`
+	ModelTier string `json:"model_tier"`
+}
 
 // Outcome is sent by a worker only after it holds a task lease.
 type Outcome struct {
-	TaskID   string      `json:"task_id"`
-	RunID    string      `json:"run_id"`
-	Attempt  int         `json:"attempt"`
-	WorkerID string      `json:"worker_id"`
-	Kind     OutcomeKind `json:"kind"`
-	Result   string      `json:"result"`
-	Usage    Usage       `json:"usage"`
+	TaskID    string      `json:"task_id"`
+	RunID     string      `json:"run_id"`
+	Attempt   int         `json:"attempt"`
+	WorkerID  string      `json:"worker_id"`
+	Kind      OutcomeKind `json:"kind"`
+	Permanent bool        `json:"permanent,omitempty"`
+	Result    string      `json:"result,omitempty"`
+	Children  []ChildSpec `json:"children,omitempty"`
+	SpawnSeq  int         `json:"spawn_seq,omitempty"`
+	Error     string      `json:"error,omitempty"`
+	Usage     Usage       `json:"usage"`
 }
 
 type OutboxRow struct {
