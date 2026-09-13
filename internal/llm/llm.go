@@ -45,21 +45,21 @@ func SpawnTool(maxChildren int) ToolSpec {
 }
 
 type Usage struct {
-	PromptTokens     int
-	CompletionTokens int
-	CachedTokens     int
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	CachedTokens     int `json:"cached_tokens"`
 }
 
 type Step struct {
-	Result   string
-	ToolCall *ToolCall
-	Children []ChildSpec
-	Usage    Usage
+	Result   string      `json:"result,omitempty"`
+	ToolCall *ToolCall   `json:"tool_call,omitempty"`
+	Children []ChildSpec `json:"children,omitempty"`
+	Usage    Usage       `json:"usage"`
 }
 
 type ToolCall struct {
-	Name string
-	Args json.RawMessage
+	Name string          `json:"name"`
+	Args json.RawMessage `json:"args"`
 }
 
 type ChildSpec = model.ChildSpec

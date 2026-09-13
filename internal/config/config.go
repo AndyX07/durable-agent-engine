@@ -30,6 +30,7 @@ type Config struct {
 	// Limits
 	MaxAttempts int
 	MaxChildren int
+	MaxTurns    int
 	MaxDepth    int
 
 	// Semaphore
@@ -77,6 +78,7 @@ func Load() (Config, error) {
 
 		MaxAttempts: num("MAX_ATTEMPTS", 3),
 		MaxChildren: num("MAX_CHILDREN", 5),
+		MaxTurns:    num("MAX_TURNS", 12),
 		MaxDepth:    num("MAX_DEPTH", 3),
 
 		SemLimitFlash: num("SEM_LIMIT_FLASH", 32),

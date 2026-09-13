@@ -9,11 +9,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/AndyX07/durable-agent-engine/internal/journal"
 	"github.com/AndyX07/durable-agent-engine/internal/llm"
 	"github.com/AndyX07/durable-agent-engine/internal/model"
 )
 
 type TaskStore interface {
+	journal.Store
 	ClaimTask(context.Context, string, string, time.Duration) (*model.Task, error)
 	TaskStatus(context.Context, string) (model.TaskStatus, error)
 	HeartbeatTask(context.Context, string, string, int, time.Duration) error
@@ -38,6 +40,7 @@ type Processor struct {
 	HeartbeatInterval time.Duration
 	MaxChildren       int
 	MaxDepth          int
+	MaxTurns          int
 	InFlight          *atomic.Int32
 	Slot              chan struct{}
 	Logger            *log.Logger
@@ -95,26 +98,79 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 		{Role: llm.RoleSystem, Content: system},
 		{Role: llm.RoleUser, Content: task.Prompt},
 	}
-	step, err := p.Model.Step(agentCtx, task.ModelTier, task.RunID, messages, tools, nil)
+	journal, err := journal.Open(agentCtx, p.Store, task.ID)
 	if err != nil {
-		p.logf("model task %s: %v", task.ID, err)
-		p.publishOutcome(ctx, delivery, model.Outcome{
-			TaskID: task.ID, RunID: task.RunID, Attempt: task.Attempt, WorkerID: p.WorkerID,
-			Kind: model.OutcomeFailed, Permanent: errors.Is(err, model.ErrPermanent), Error: err.Error(),
-		})
+		p.publishFailure(ctx, delivery, task, err, model.Usage{})
 		return
 	}
-	outcome := model.Outcome{
+	maxTurns := p.MaxTurns
+	if maxTurns < 1 {
+		maxTurns = 1
+	}
+	var usage model.Usage
+	for turn, seq := 0, 0; turn < maxTurns; turn, seq = turn+1, seq+2 {
+		request := modelRequest{Tier: task.ModelTier, Messages: messages, Tools: tools}
+		raw, replayed, err := journal.Step(agentCtx, seq, model.KindModelCall, request, func() (json.RawMessage, error) {
+			step, err := p.Model.Step(agentCtx, task.ModelTier, task.RunID, messages, tools, nil)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(step)
+		})
+		if err != nil {
+			p.publishFailure(ctx, delivery, task, err, usage)
+			return
+		}
+		var step llm.Step
+		if err := json.Unmarshal(raw, &step); err != nil {
+			p.publishFailure(ctx, delivery, task, fmt.Errorf("decode journaled model step: %w", err), usage)
+			return
+		}
+		if !replayed {
+			usage.PromptTokens += step.Usage.PromptTokens
+			usage.CompletionTokens += step.Usage.CompletionTokens
+			usage.CachedTokens += step.Usage.CachedTokens
+		}
+		if len(step.Children) == 0 {
+			p.publishOutcome(ctx, delivery, model.Outcome{
+				TaskID: task.ID, RunID: task.RunID, Attempt: task.Attempt, WorkerID: p.WorkerID,
+				Kind: model.OutcomeCompleted, Result: step.Result, Usage: usage,
+			})
+			return
+		}
+
+		spawnSeq := seq + 1
+		children, _, err := journal.Step(agentCtx, spawnSeq, model.KindSpawn, step.Children, func() (json.RawMessage, error) {
+			return nil, model.ErrSuspend
+		})
+		if errors.Is(err, model.ErrSuspend) {
+			p.publishOutcome(ctx, delivery, model.Outcome{
+				TaskID: task.ID, RunID: task.RunID, Attempt: task.Attempt, WorkerID: p.WorkerID,
+				Kind: model.OutcomeSpawned, Children: step.Children, SpawnSeq: spawnSeq, Usage: usage,
+			})
+			return
+		}
+		if err != nil {
+			p.publishFailure(ctx, delivery, task, err, usage)
+			return
+		}
+		messages = append(messages, llm.Message{Role: llm.RoleUser, Content: "Child task results:\n" + string(children)})
+	}
+	p.publishFailure(ctx, delivery, task, fmt.Errorf("maximum turns (%d) exceeded", maxTurns), usage)
+}
+
+type modelRequest struct {
+	Tier     string         `json:"tier"`
+	Messages []llm.Message  `json:"messages"`
+	Tools    []llm.ToolSpec `json:"tools"`
+}
+
+func (p Processor) publishFailure(ctx context.Context, delivery TaskDelivery, task *model.Task, err error, usage model.Usage) {
+	p.logf("task %s: %v", task.ID, err)
+	p.publishOutcome(ctx, delivery, model.Outcome{
 		TaskID: task.ID, RunID: task.RunID, Attempt: task.Attempt, WorkerID: p.WorkerID,
-		Kind: model.OutcomeCompleted, Result: step.Result,
-		Usage: model.Usage{PromptTokens: step.Usage.PromptTokens, CompletionTokens: step.Usage.CompletionTokens, CachedTokens: step.Usage.CachedTokens},
-	}
-	if len(step.Children) > 0 {
-		outcome.Kind = model.OutcomeSpawned
-		outcome.Result = ""
-		outcome.Children = step.Children
-	}
-	p.publishOutcome(ctx, delivery, outcome)
+		Kind: model.OutcomeFailed, Permanent: errors.Is(err, model.ErrPermanent) || errors.Is(err, model.ErrNonDeterministic), Error: err.Error(), Usage: usage,
+	})
 }
 
 func (p Processor) publishOutcome(ctx context.Context, delivery TaskDelivery, outcome model.Outcome) {
