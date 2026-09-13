@@ -13,7 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-var ErrTaskNotFound = errors.New("task not found")
+var (
+	ErrTaskNotFound   = errors.New("task not found")
+	ErrReplayConflict = errors.New("task cannot be replayed")
+)
 
 func (s *Store) ClaimTask(ctx context.Context, taskID, workerID string, lease time.Duration) (*model.Task, error) {
 	tx, err := s.pool.Begin(ctx)
@@ -52,6 +55,97 @@ func (s *Store) TaskStatus(ctx context.Context, taskID string) (model.TaskStatus
 		return "", ErrTaskNotFound
 	}
 	return status, err
+}
+
+// ReplayTask starts a dead task over with an empty journal. It is deliberately
+// distinct from automatic retry: retries preserve the journal and resume the
+// same path, while replay permits the model to make new decisions.
+func (s *Store) ReplayTask(ctx context.Context, taskID string) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var task queuedTask
+	var status model.TaskStatus
+	var root bool
+	err = tx.QueryRow(ctx, `
+		SELECT id::text, run_id::text, model_tier, status, parent_id IS NULL
+		FROM tasks WHERE id = $1 FOR UPDATE`, taskID).
+		Scan(&task.id, &task.runID, &task.modelTier, &status, &root)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrTaskNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if status != model.StatusDead {
+		return ErrReplayConflict
+	}
+
+	var inFlightChildren bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM tasks
+			WHERE parent_id = $1 AND status NOT IN ('completed', 'dead')
+		)`, taskID).Scan(&inFlightChildren); err != nil {
+		return err
+	}
+	if inFlightChildren {
+		return ErrReplayConflict
+	}
+
+	if _, err := tx.Exec(ctx, `
+		WITH RECURSIVE descendants AS (
+			SELECT id FROM tasks WHERE parent_id = $1
+			UNION ALL
+			SELECT child.id FROM tasks child JOIN descendants parent ON child.parent_id = parent.id
+		)
+		DELETE FROM outbox WHERE task_id IN (SELECT id FROM descendants)`, taskID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `
+		WITH RECURSIVE descendants AS (
+			SELECT id FROM tasks WHERE parent_id = $1
+			UNION ALL
+			SELECT child.id FROM tasks child JOIN descendants parent ON child.parent_id = parent.id
+		)
+		DELETE FROM tasks WHERE id IN (SELECT id FROM descendants)`, taskID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM tool_calls WHERE task_id = $1 AND result IS NULL`, taskID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM task_events WHERE task_id = $1`, taskID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM outbox WHERE task_id = $1`, taskID); err != nil {
+		return err
+	}
+	command, err := tx.Exec(ctx, `
+		UPDATE tasks
+		SET status = 'pending', attempt = 0, error = NULL, result = NULL,
+			pending_children = 0, assigned_worker = NULL, lease_expires_at = NULL, updated_at = now()
+		WHERE id = $1 AND status = 'dead'`, taskID)
+	if err != nil {
+		return err
+	}
+	if command.RowsAffected() != 1 {
+		return ErrReplayConflict
+	}
+	if root {
+		if _, err := tx.Exec(ctx, `UPDATE runs SET status = 'active', completed_at = NULL WHERE id = $1`, task.runID); err != nil {
+			return err
+		}
+	}
+	if err := appendEvent(ctx, tx, task.runID, "task_replayed", map[string]any{"task_id": taskID}); err != nil {
+		return err
+	}
+	if err := enqueue(ctx, tx, task); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) HeartbeatTask(ctx context.Context, taskID, workerID string, attempt int, lease time.Duration) error {
