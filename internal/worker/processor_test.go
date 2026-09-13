@@ -73,6 +73,13 @@ type recordingModel struct {
 	tools    []llm.ToolSpec
 }
 
+type countingSemaphore struct{ holderIDs []string }
+
+func (s *countingSemaphore) Acquire(_ context.Context, _ string, holderID string) (func(), error) {
+	s.holderIDs = append(s.holderIDs, holderID)
+	return func() {}, nil
+}
+
 type persistentJournalStore struct {
 	task    *model.Task
 	entries map[int]journal.Entry
@@ -277,9 +284,10 @@ func TestProcessorResumesAfterFanInWithoutRespawning(t *testing.T) {
 		{Result: "final answer"},
 	}}
 	publisher := new(fakePublisher)
+	semaphore := new(countingSemaphore)
 	var inFlight atomic.Int32
 	processor := Processor{
-		Store: store, Publisher: publisher, Model: modelClient, WorkerID: "worker-1", Lease: time.Minute,
+		Store: store, Publisher: publisher, Model: modelClient, Semaphore: semaphore, WorkerID: "worker-1", Lease: time.Minute,
 		HeartbeatInterval: time.Hour, MaxChildren: 5, MaxDepth: 3, MaxTurns: 3, InFlight: &inFlight,
 	}
 
@@ -300,6 +308,8 @@ func TestProcessorResumesAfterFanInWithoutRespawning(t *testing.T) {
 	require.Contains(t, modelClient.messages[1][2].Content, "Child task results")
 	require.Contains(t, modelClient.messages[1][2].Content, "notes")
 	require.Equal(t, model.KindModelCall, store.entries[2].Kind)
+	require.Len(t, semaphore.holderIDs, 2, "replayed model results do not consume permits")
+	require.NotEqual(t, semaphore.holderIDs[0], semaphore.holderIDs[1], "each live model call gets a fresh holder ID")
 }
 
 func TestProcessorReplaysTwoSpawnRoundsWithoutRespawning(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"github.com/AndyX07/durable-agent-engine/internal/journal"
 	"github.com/AndyX07/durable-agent-engine/internal/llm"
 	"github.com/AndyX07/durable-agent-engine/internal/model"
+	"github.com/google/uuid"
 )
 
 type TaskStore interface {
@@ -25,6 +26,10 @@ type ResultPublisher interface {
 	PublishJSON(context.Context, string, any) error
 }
 
+type ModelSemaphore interface {
+	Acquire(context.Context, string, string) (func(), error)
+}
+
 type TaskDelivery interface {
 	Ack(bool) error
 	Nack(bool, bool) error
@@ -35,6 +40,7 @@ type Processor struct {
 	Store             TaskStore
 	Publisher         ResultPublisher
 	Model             llm.Model
+	Semaphore         ModelSemaphore
 	WorkerID          string
 	Lease             time.Duration
 	HeartbeatInterval time.Duration
@@ -111,6 +117,13 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 	for turn, seq := 0, 0; turn < maxTurns; turn, seq = turn+1, seq+2 {
 		request := modelRequest{Tier: task.ModelTier, Messages: messages, Tools: tools}
 		raw, replayed, err := journal.Step(agentCtx, seq, model.KindModelCall, request, func() (json.RawMessage, error) {
+			if p.Semaphore != nil {
+				release, err := p.Semaphore.Acquire(agentCtx, task.ModelTier, uuid.NewString())
+				if err != nil {
+					return nil, err
+				}
+				defer release()
+			}
 			step, err := p.Model.Step(agentCtx, task.ModelTier, task.RunID, messages, tools, nil)
 			if err != nil {
 				return nil, err

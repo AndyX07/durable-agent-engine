@@ -130,6 +130,9 @@ func (c Config) validate() error {
 	if c.MaxDepth < 0 {
 		return fmt.Errorf("MAX_DEPTH cannot be negative")
 	}
+	if c.SemLimitFlash < 1 || c.SemLimitPro < 1 {
+		return fmt.Errorf("semaphore limits must be at least 1")
+	}
 	if c.EstTokensPerTask <= 0 {
 		return fmt.Errorf("EST_TOKENS_PER_TASK must be positive")
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/AndyX07/durable-agent-engine/internal/broker"
 	"github.com/AndyX07/durable-agent-engine/internal/config"
 	"github.com/AndyX07/durable-agent-engine/internal/llm"
+	"github.com/AndyX07/durable-agent-engine/internal/semaphore"
 	"github.com/AndyX07/durable-agent-engine/internal/store"
 	"github.com/AndyX07/durable-agent-engine/internal/worker"
 )
@@ -34,6 +35,11 @@ func main() {
 		log.Fatal(err)
 	}
 	defer queue.Close()
+	modelSemaphore, err := semaphore.New(cfg.RedisURL, cfg.SemTTL, cfg.SemLimitFlash, cfg.SemLimitPro)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer modelSemaphore.Close()
 
 	var inFlight atomic.Int32
 	slot := make(chan struct{}, 1)
@@ -49,7 +55,7 @@ func main() {
 		log.Printf("DEEPSEEK_API_KEY is unset; worker using scripted model")
 	}
 	processor := worker.Processor{
-		Store: db, Publisher: queue, Model: modelClient, WorkerID: cfg.WorkerID,
+		Store: db, Publisher: queue, Model: modelClient, Semaphore: modelSemaphore, WorkerID: cfg.WorkerID,
 		Lease: cfg.Lease, HeartbeatInterval: cfg.Heartbeat, MaxChildren: cfg.MaxChildren, MaxDepth: cfg.MaxDepth,
 		MaxTurns: cfg.MaxTurns, InFlight: &inFlight, Slot: slot, Logger: log.Default(),
 	}
