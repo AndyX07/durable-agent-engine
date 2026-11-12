@@ -41,29 +41,6 @@ services:
       timeout: 10s
       retries: 15
 
-  redpanda:
-    image: redpandadata/redpanda:v24.2.7
-    container_name: dae-redpanda
-    command:
-      - redpanda
-      - start
-      - --smp=1
-      - --overprovisioned
-      - --node-id=0
-      - --check=false
-      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
-      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
-    ports:
-      - "19092:19092"  # host clients
-      - "9644:9644"    # admin api
-    volumes:
-      - redpanda:/var/lib/redpanda/data
-    healthcheck:
-      test: ["CMD-SHELL", "rpk cluster health | grep -qE 'Healthy:.+true'"]
-      interval: 10s
-      timeout: 10s
-      retries: 15
-
   migrate:
     image: migrate/migrate:v4.19.1
     container_name: dae-migrate
@@ -89,7 +66,6 @@ services:
     environment:
       DATABASE_URL: postgres://dae:dae@postgres:5432/dae?sslmode=disable
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
-      KAFKA_BROKERS: redpanda:9092
       REDIS_URL: redis://redis:6379/0
       HTTP_ADDR: :8080
     command: ["/app/coordinator"]
@@ -99,6 +75,8 @@ services:
       migrate:
         condition: service_completed_successfully
       rabbitmq:
+        condition: service_healthy
+      redis:
         condition: service_healthy
 
   worker-1:
@@ -110,7 +88,6 @@ services:
     environment:
       DATABASE_URL: postgres://dae:dae@postgres:5432/dae?sslmode=disable
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
-      KAFKA_BROKERS: redpanda:9092
       REDIS_URL: redis://redis:6379/0
       WORKER_ID: worker-1
       WORKER_TIERS: flash,pro
@@ -128,7 +105,6 @@ services:
     environment:
       DATABASE_URL: postgres://dae:dae@postgres:5432/dae?sslmode=disable
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
-      KAFKA_BROKERS: redpanda:9092
       REDIS_URL: redis://redis:6379/0
       WORKER_ID: worker-2
       WORKER_TIERS: flash,pro
@@ -146,7 +122,6 @@ services:
     environment:
       DATABASE_URL: postgres://dae:dae@postgres:5432/dae?sslmode=disable
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
-      KAFKA_BROKERS: redpanda:9092
       REDIS_URL: redis://redis:6379/0
       WORKER_ID: worker-3
       WORKER_TIERS: flash,pro
@@ -164,7 +139,6 @@ services:
     environment:
       DATABASE_URL: postgres://dae:dae@postgres:5432/dae?sslmode=disable
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
-      KAFKA_BROKERS: redpanda:9092
       REDIS_URL: redis://redis:6379/0
       WORKER_ID: worker-4
       WORKER_TIERS: flash,pro
@@ -175,4 +149,3 @@ services:
 
 volumes:
   pgdata:
-  redpanda:

@@ -1,9 +1,42 @@
 package model
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
 type Run struct {
 	ID string `json:"id"`
+}
+
+// Event is a durable state transition. ID orders publication globally while Seq
+// orders events within one run for SSE catch-up.
+type Event struct {
+	ID        int64           `json:"id"`
+	RunID     string          `json:"run_id"`
+	Seq       int64           `json:"seq"`
+	Type      string          `json:"type"`
+	Payload   json.RawMessage `json:"payload"`
+	CreatedAt time.Time       `json:"created_at"`
+}
+
+// Token is an ephemeral model-output chunk. Unlike Event, it deliberately has
+// no sequence number and is never persisted in Postgres.
+type Token struct {
+	RunID  string `json:"run_id"`
+	TaskID string `json:"task_id"`
+	Chunk  string `json:"chunk"`
+}
+
+// RunTokens and TaskLatency are read straight from Postgres for GET /metrics.
+type RunTokens struct {
+	RunID  string
+	Tokens int
+}
+
+type TaskLatency struct {
+	TaskID  string
+	Seconds float64
 }
 
 type RunStatusView struct {

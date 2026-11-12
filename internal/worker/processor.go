@@ -30,6 +30,10 @@ type ModelSemaphore interface {
 	Acquire(context.Context, string, string) (func(), error)
 }
 
+type TokenPublisher interface {
+	PublishToken(context.Context, model.Token) error
+}
+
 type TaskDelivery interface {
 	Ack(bool) error
 	Nack(bool, bool) error
@@ -41,6 +45,7 @@ type Processor struct {
 	Publisher         ResultPublisher
 	Model             llm.Model
 	Semaphore         ModelSemaphore
+	Tokens            TokenPublisher
 	WorkerID          string
 	Lease             time.Duration
 	HeartbeatInterval time.Duration
@@ -124,7 +129,14 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 				}
 				defer release()
 			}
-			step, err := p.Model.Step(agentCtx, task.ModelTier, task.RunID, messages, tools, nil)
+			step, err := p.Model.Step(agentCtx, task.ModelTier, task.RunID, messages, tools, func(chunk string) {
+				if p.Tokens == nil {
+					return
+				}
+				if err := p.Tokens.PublishToken(agentCtx, model.Token{RunID: task.RunID, TaskID: task.ID, Chunk: chunk}); err != nil {
+					p.logf("publish token for task %s: %v", task.ID, err)
+				}
+			})
 			if err != nil {
 				return nil, err
 			}

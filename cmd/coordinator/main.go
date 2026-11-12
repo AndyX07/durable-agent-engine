@@ -14,6 +14,7 @@ import (
 	"github.com/AndyX07/durable-agent-engine/internal/config"
 	"github.com/AndyX07/durable-agent-engine/internal/coord"
 	"github.com/AndyX07/durable-agent-engine/internal/store"
+	"github.com/AndyX07/durable-agent-engine/internal/tokens"
 )
 
 func main() {
@@ -36,10 +37,13 @@ func main() {
 	}
 	defer queue.Close()
 
+	gateway := coord.NewGateway(db, log.Default())
 	mux := http.NewServeMux()
 	mux.Handle("GET /cluster", coord.ClusterHandler(db, cfg.Heartbeat))
 	mux.Handle("POST /runs", coord.RunsHandler(db, cfg.RunTokenBudget))
 	mux.Handle("GET /runs/{id}", coord.RunHandler(db))
+	mux.Handle("GET /runs/{id}/events", gateway.EventsHandler())
+	mux.Handle("GET /metrics", coord.MetricsHandler(db))
 	mux.Handle("POST /tasks/{id}/replay", coord.TaskReplayHandler(db))
 	server := &http.Server{Addr: cfg.HTTPAddr, Handler: mux}
 	relay := coord.OutboxRelay{Store: db, Publisher: queue, IsConnectionError: broker.IsConnectionError, Logger: log.Default()}
@@ -49,6 +53,15 @@ func main() {
 	}
 	go relay.Run(ctx)
 	go reapers.Run(ctx)
+	go gateway.ListenEvents(ctx, db)
+	if cfg.RedisURL == "" {
+		log.Printf("REDIS_URL is unset; token streaming is disabled")
+	} else if tokenStream, err := tokens.New(cfg.RedisURL); err != nil {
+		log.Printf("token streaming disabled: %v", err)
+	} else {
+		defer tokenStream.Close()
+		go gateway.ConsumeTokens(ctx, tokenStream)
+	}
 	results, err := queue.Consume(broker.ResultsQueue)
 	if err != nil {
 		log.Fatal(err)

@@ -10,10 +10,9 @@ import (
 
 type Config struct {
 	// Infrastructure
-	DatabaseURL  string
-	RabbitMQURL  string
-	KafkaBrokers []string
-	RedisURL     string
+	DatabaseURL string
+	RabbitMQURL string
+	RedisURL    string
 
 	// Model
 	DeepSeekAPIKey  string
@@ -62,10 +61,9 @@ func (c Config) SemLimit(tier string) int {
 // the filesystem, so it is safe to call before anything else.
 func Load() (Config, error) {
 	c := Config{
-		DatabaseURL:  env("DATABASE_URL", ""),
-		RabbitMQURL:  env("RABBITMQ_URL", ""),
-		KafkaBrokers: list(env("KAFKA_BROKERS", "")),
-		RedisURL:     env("REDIS_URL", ""),
+		DatabaseURL: env("DATABASE_URL", ""),
+		RabbitMQURL: env("RABBITMQ_URL", ""),
+		RedisURL:    env("REDIS_URL", ""),
 
 		DeepSeekAPIKey:  env("DEEPSEEK_API_KEY", ""),
 		DeepSeekBaseURL: env("DEEPSEEK_BASE_URL", "https://api.deepseek.com"),

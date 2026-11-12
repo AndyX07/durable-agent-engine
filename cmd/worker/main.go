@@ -13,6 +13,7 @@ import (
 	"github.com/AndyX07/durable-agent-engine/internal/llm"
 	"github.com/AndyX07/durable-agent-engine/internal/semaphore"
 	"github.com/AndyX07/durable-agent-engine/internal/store"
+	"github.com/AndyX07/durable-agent-engine/internal/tokens"
 	"github.com/AndyX07/durable-agent-engine/internal/worker"
 )
 
@@ -40,6 +41,15 @@ func main() {
 		log.Fatal(err)
 	}
 	defer modelSemaphore.Close()
+	var tokenPublisher worker.TokenPublisher
+	if cfg.RedisURL == "" {
+		log.Printf("REDIS_URL is unset; token streaming is disabled")
+	} else if tokenStream, err := tokens.New(cfg.RedisURL); err != nil {
+		log.Printf("token streaming disabled: %v", err)
+	} else {
+		defer tokenStream.Close()
+		tokenPublisher = tokenStream
+	}
 
 	var inFlight atomic.Int32
 	slot := make(chan struct{}, 1)
@@ -55,7 +65,7 @@ func main() {
 		log.Printf("DEEPSEEK_API_KEY is unset; worker using scripted model")
 	}
 	processor := worker.Processor{
-		Store: db, Publisher: queue, Model: modelClient, Semaphore: modelSemaphore, WorkerID: cfg.WorkerID,
+		Store: db, Publisher: queue, Model: modelClient, Semaphore: modelSemaphore, Tokens: tokenPublisher, WorkerID: cfg.WorkerID,
 		Lease: cfg.Lease, HeartbeatInterval: cfg.Heartbeat, MaxChildren: cfg.MaxChildren, MaxDepth: cfg.MaxDepth,
 		MaxTurns: cfg.MaxTurns, InFlight: &inFlight, Slot: slot, Logger: log.Default(),
 	}

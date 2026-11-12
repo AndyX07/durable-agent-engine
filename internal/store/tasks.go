@@ -355,7 +355,7 @@ func (s *Store) ApplyCompleted(ctx context.Context, outcome model.Outcome, estim
 	if err := reconcileBudget(ctx, tx, transition.runID, outcome.Usage.Total(), reservedEstimate(transition, estimate)); err != nil {
 		return false, err
 	}
-	if err := appendEvent(ctx, tx, transition.runID, "task_completed", map[string]any{"task_id": outcome.TaskID, "attempt": outcome.Attempt}); err != nil {
+	if err := appendEvent(ctx, tx, transition.runID, "task_completed", map[string]any{"task_id": outcome.TaskID, "attempt": outcome.Attempt, "tokens": outcome.Usage.Total()}); err != nil {
 		return false, err
 	}
 	if transition.parentID == nil {
@@ -439,6 +439,10 @@ func (s *Store) ApplySpawned(ctx context.Context, outcome model.Outcome, maxDept
 		_ = tx.Rollback(ctx)
 		return false, err
 	}
+	if err := appendEvent(ctx, tx, runID, "task_spawned", map[string]any{"task_id": outcome.TaskID, "attempt": outcome.Attempt, "children": len(children), "tokens": outcome.Usage.Total()}); err != nil {
+		_ = tx.Rollback(ctx)
+		return false, err
+	}
 	for _, child := range children {
 		if err := appendEvent(ctx, tx, runID, "task_created", map[string]any{"task_id": child.id, "parent_id": outcome.TaskID, "child_index": child.index}); err != nil {
 			_ = tx.Rollback(ctx)
@@ -489,7 +493,7 @@ func (s *Store) ApplyFailed(ctx context.Context, outcome model.Outcome, maxAttem
 		if err := reconcileBudget(ctx, tx, transition.runID, outcome.Usage.Total(), 0); err != nil {
 			return false, err
 		}
-		if err := appendEvent(ctx, tx, transition.runID, "task_retried", map[string]any{"task_id": outcome.TaskID, "attempt": outcome.Attempt + 1}); err != nil {
+		if err := appendEvent(ctx, tx, transition.runID, "task_retried", map[string]any{"task_id": outcome.TaskID, "attempt": outcome.Attempt + 1, "tokens": outcome.Usage.Total()}); err != nil {
 			return false, err
 		}
 		if err := enqueue(ctx, tx, queuedTask{id: outcome.TaskID, runID: transition.runID, modelTier: transition.modelTier}); err != nil {
@@ -538,7 +542,7 @@ func (s *Store) finishDead(ctx context.Context, tx pgx.Tx, outcome model.Outcome
 	if err := reconcileBudget(ctx, tx, transition.runID, outcome.Usage.Total(), reservedEstimate(transition, estimate)); err != nil {
 		return err
 	}
-	if err := appendEvent(ctx, tx, transition.runID, "task_dead", map[string]any{"task_id": outcome.TaskID, "attempt": outcome.Attempt, "error": outcome.Error}); err != nil {
+	if err := appendEvent(ctx, tx, transition.runID, "task_dead", map[string]any{"task_id": outcome.TaskID, "attempt": outcome.Attempt, "error": outcome.Error, "tokens": outcome.Usage.Total()}); err != nil {
 		return err
 	}
 	if transition.parentID == nil {
@@ -650,7 +654,13 @@ func appendEvent(ctx context.Context, tx pgx.Tx, runID, kind string, payload any
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO events (run_id, seq, type, payload) VALUES ($1, $2, $3, $4)`, runID, seq, kind, encoded)
+	if _, err := tx.Exec(ctx, `INSERT INTO events (run_id, seq, type, payload) VALUES ($1, $2, $3, $4)`, runID, seq, kind, encoded); err != nil {
+		return err
+	}
+	// Delivered only if the transaction commits, and Postgres collapses
+	// identical notifications within one transaction, so a multi-event
+	// transition rings the doorbell once.
+	_, err = tx.Exec(ctx, `SELECT pg_notify($1, $2)`, RunEventsChannel, runID)
 	return err
 }
 

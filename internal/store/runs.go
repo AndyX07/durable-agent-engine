@@ -29,15 +29,7 @@ func (s *Store) CreateRun(ctx context.Context, goal string, budget int) (model.R
 		return model.Run{}, err
 	}
 
-	var seq int64
-	if err := tx.QueryRow(ctx, `UPDATE runs SET next_seq = next_seq + 1 WHERE id = $1 RETURNING next_seq`, runID).Scan(&seq); err != nil {
-		return model.Run{}, err
-	}
-	payload, err := json.Marshal(map[string]string{"task_id": taskID, "goal": goal})
-	if err != nil {
-		return model.Run{}, err
-	}
-	if _, err := tx.Exec(ctx, `INSERT INTO events (run_id, seq, type, payload) VALUES ($1, $2, 'run_submitted', $3)`, runID, seq, payload); err != nil {
+	if err := appendEvent(ctx, tx, runID, "run_submitted", map[string]string{"task_id": taskID, "goal": goal}); err != nil {
 		return model.Run{}, err
 	}
 	dispatch, err := json.Marshal(model.Dispatch{TaskID: taskID, RunID: runID, ModelTier: "pro"})
