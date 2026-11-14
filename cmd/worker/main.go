@@ -14,6 +14,7 @@ import (
 	"github.com/AndyX07/durable-agent-engine/internal/semaphore"
 	"github.com/AndyX07/durable-agent-engine/internal/store"
 	"github.com/AndyX07/durable-agent-engine/internal/tokens"
+	"github.com/AndyX07/durable-agent-engine/internal/tools"
 	"github.com/AndyX07/durable-agent-engine/internal/worker"
 )
 
@@ -64,8 +65,12 @@ func main() {
 	} else {
 		log.Printf("DEEPSEEK_API_KEY is unset; worker using scripted model")
 	}
+	toolRegistry, err := tools.NewRegistry()
+	if err != nil {
+		log.Fatal(err)
+	}
 	processor := worker.Processor{
-		Store: db, Publisher: queue, Model: modelClient, Semaphore: modelSemaphore, Tokens: tokenPublisher, WorkerID: cfg.WorkerID,
+		Store: db, Publisher: queue, Model: modelClient, Semaphore: modelSemaphore, Tokens: tokenPublisher, Tools: toolRegistry, WorkerID: cfg.WorkerID,
 		Lease: cfg.Lease, HeartbeatInterval: cfg.Heartbeat, MaxChildren: cfg.MaxChildren, MaxDepth: cfg.MaxDepth,
 		MaxTurns: cfg.MaxTurns, InFlight: &inFlight, Slot: slot, Logger: log.Default(),
 	}

@@ -34,6 +34,13 @@ type TokenPublisher interface {
 	PublishToken(context.Context, model.Token) error
 }
 
+// ToolRunner executes the model's tool calls. Run's error fails the task; a
+// problem the model should handle comes back inside the result.
+type ToolRunner interface {
+	Specs() []llm.ToolSpec
+	Run(context.Context, *model.Task, llm.ToolCall) (json.RawMessage, error)
+}
+
 type TaskDelivery interface {
 	Ack(bool) error
 	Nack(bool, bool) error
@@ -46,6 +53,7 @@ type Processor struct {
 	Model             llm.Model
 	Semaphore         ModelSemaphore
 	Tokens            TokenPublisher
+	Tools             ToolRunner
 	WorkerID          string
 	Lease             time.Duration
 	HeartbeatInterval time.Duration
@@ -105,6 +113,9 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 	} else {
 		system += fmt.Sprintf(" You are at the maximum task depth (%d), so do not delegate or call spawn.", p.MaxDepth)
 	}
+	if p.Tools != nil {
+		tools = append(tools, p.Tools.Specs()...)
+	}
 	messages := []llm.Message{
 		{Role: llm.RoleSystem, Content: system},
 		{Role: llm.RoleUser, Content: task.Prompt},
@@ -119,9 +130,15 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 		maxTurns = 1
 	}
 	var usage model.Usage
-	for turn, seq := 0, 0; turn < maxTurns; turn, seq = turn+1, seq+2 {
+	// seq numbers journal steps and only ever increases. A turn takes one step
+	// for the model call plus one per tool call or spawn that follows it, so
+	// the same decision lands at the same seq on every replay.
+	seq := 0
+	for turn := 0; turn < maxTurns; turn++ {
 		request := modelRequest{Tier: task.ModelTier, Messages: messages, Tools: tools}
-		raw, replayed, err := journal.Step(agentCtx, seq, model.KindModelCall, request, func() (json.RawMessage, error) {
+		modelSeq := seq
+		seq++
+		raw, replayed, err := journal.Step(agentCtx, modelSeq, model.KindModelCall, request, func() (json.RawMessage, error) {
 			if p.Semaphore != nil {
 				release, err := p.Semaphore.Acquire(agentCtx, task.ModelTier, uuid.NewString())
 				if err != nil {
@@ -156,6 +173,20 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 			usage.CompletionTokens += step.Usage.CompletionTokens
 			usage.CachedTokens += step.Usage.CachedTokens
 		}
+		if len(step.ToolCalls) > 0 {
+			messages = append(messages, llm.Message{Role: llm.RoleAssistant, Content: step.Result, ToolCalls: step.ToolCalls})
+			for _, call := range step.ToolCalls {
+				callSeq := seq
+				seq++
+				result, err := p.runTool(agentCtx, journal, callSeq, task, call)
+				if err != nil {
+					p.publishFailure(ctx, delivery, task, err, usage)
+					return
+				}
+				messages = append(messages, llm.Message{Role: llm.RoleTool, ToolCallID: call.ID, Content: string(result)})
+			}
+			continue
+		}
 		if len(step.Children) == 0 {
 			p.publishOutcome(ctx, delivery, model.Outcome{
 				TaskID: task.ID, RunID: task.RunID, Attempt: task.Attempt, WorkerID: p.WorkerID,
@@ -164,7 +195,8 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 			return
 		}
 
-		spawnSeq := seq + 1
+		spawnSeq := seq
+		seq++
 		children, _, err := journal.Step(agentCtx, spawnSeq, model.KindSpawn, step.Children, func() (json.RawMessage, error) {
 			return nil, model.ErrSuspend
 		})
@@ -182,6 +214,25 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 		messages = append(messages, llm.Message{Role: llm.RoleUser, Content: "Child task results:\n" + string(children)})
 	}
 	p.publishFailure(ctx, delivery, task, fmt.Errorf("maximum turns (%d) exceeded", maxTurns), usage)
+}
+
+// runTool journals one tool call. On replay the recorded result comes back
+// without executing the tool again.
+func (p Processor) runTool(ctx context.Context, journal *journal.Journal, seq int, task *model.Task, call llm.ToolCall) (json.RawMessage, error) {
+	result, _, err := journal.Step(ctx, seq, model.KindToolCall, call, func() (json.RawMessage, error) {
+		if p.Tools == nil {
+			return nil, fmt.Errorf("model called tool %q but no tools are configured", call.Name)
+		}
+		result, err := p.Tools.Run(ctx, task, call)
+		if err != nil {
+			return nil, fmt.Errorf("tool %s: %w", call.Name, err)
+		}
+		if !json.Valid(result) {
+			return nil, fmt.Errorf("tool %s returned invalid JSON", call.Name)
+		}
+		return result, nil
+	})
+	return result, err
 }
 
 type modelRequest struct {

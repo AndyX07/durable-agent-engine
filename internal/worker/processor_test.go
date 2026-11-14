@@ -360,3 +360,147 @@ func TestProcessorReplaysTwoSpawnRoundsWithoutRespawning(t *testing.T) {
 		require.Zero(t, outcome.Attempt, "normal fan-in continuations are not retries")
 	}
 }
+
+type fakeTools struct {
+	calls []llm.ToolCall
+	err   error
+}
+
+func (f *fakeTools) Specs() []llm.ToolSpec {
+	return []llm.ToolSpec{{Name: "echo", Description: "echo", Schema: json.RawMessage(`{"type":"object"}`)}}
+}
+func (f *fakeTools) Run(_ context.Context, _ *model.Task, call llm.ToolCall) (json.RawMessage, error) {
+	f.calls = append(f.calls, call)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return json.Marshal(map[string]string{"echo": call.Arguments})
+}
+
+func toolProcessor(store TaskStore, modelClient llm.Model, tools ToolRunner, publisher *fakePublisher) Processor {
+	var inFlight atomic.Int32
+	return Processor{
+		Store: store, Publisher: publisher, Model: modelClient, Tools: tools, WorkerID: "worker-1", Lease: time.Minute,
+		HeartbeatInterval: time.Hour, MaxChildren: 5, MaxDepth: 3, MaxTurns: 5, InFlight: &inFlight,
+	}
+}
+
+func journalStore() *persistentJournalStore {
+	return &persistentJournalStore{task: &model.Task{ID: "task-1", RunID: "run-1", Prompt: "save a note", ModelTier: "flash"}, entries: make(map[int]journal.Entry)}
+}
+
+func TestProcessorRunsToolCallAndContinues(t *testing.T) {
+	dispatch, err := json.Marshal(model.Dispatch{TaskID: "task-1"})
+	require.NoError(t, err)
+	store := journalStore()
+	modelClient := &sequenceModel{steps: []llm.Step{
+		{Result: "Saving.", ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "echo", Arguments: `{"text":"hi"}`}}},
+		{Result: "saved"},
+	}}
+	tools := new(fakeTools)
+	publisher := new(fakePublisher)
+
+	toolProcessor(store, modelClient, tools, publisher).Handle(context.Background(), &fakeTaskDelivery{body: dispatch})
+
+	require.Equal(t, model.OutcomeCompleted, publisher.outcome.Kind, "a tool call is not a final answer")
+	require.Equal(t, "saved", publisher.outcome.Result)
+	require.Len(t, tools.calls, 1)
+	second := modelClient.messages[1]
+	require.Len(t, second, 4)
+	require.Equal(t, llm.Message{Role: llm.RoleAssistant, Content: "Saving.", ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "echo", Arguments: `{"text":"hi"}`}}}, second[2])
+	require.Equal(t, llm.RoleTool, second[3].Role)
+	require.Equal(t, "call_1", second[3].ToolCallID)
+	require.JSONEq(t, `{"echo":"{\"text\":\"hi\"}"}`, second[3].Content)
+	for sequence, kind := range map[int]model.Kind{0: model.KindModelCall, 1: model.KindToolCall, 2: model.KindModelCall} {
+		require.Equal(t, kind, store.entries[sequence].Kind)
+	}
+}
+
+func TestProcessorReplaysCompletedToolStepWithoutRunningItAgain(t *testing.T) {
+	dispatch, err := json.Marshal(model.Dispatch{TaskID: "task-1"})
+	require.NoError(t, err)
+	store := journalStore()
+	// The second model call fails, as if the worker died after the tool ran.
+	modelClient := &sequenceModel{steps: []llm.Step{
+		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "echo", Arguments: `{"text":"hi"}`}}},
+	}}
+	tools := new(fakeTools)
+	publisher := new(fakePublisher)
+	processor := toolProcessor(store, modelClient, tools, publisher)
+
+	processor.Handle(context.Background(), &fakeTaskDelivery{body: dispatch})
+	require.Equal(t, model.OutcomeFailed, publisher.outcome.Kind)
+	require.False(t, publisher.outcome.Permanent)
+	require.Len(t, tools.calls, 1)
+
+	modelClient.steps = append(modelClient.steps, llm.Step{Result: "saved"})
+	processor.Handle(context.Background(), &fakeTaskDelivery{body: dispatch})
+
+	require.Equal(t, model.OutcomeCompleted, publisher.outcome.Kind)
+	require.Len(t, tools.calls, 1, "the recorded tool result was replayed, not executed again")
+	require.Equal(t, 2, modelClient.calls, "the first model call was replayed, not generated again")
+	require.Equal(t, `{"echo":"{\"text\":\"hi\"}"}`, modelClient.messages[1][3].Content)
+}
+
+func TestProcessorJournalsEachToolCallInATurnInOrder(t *testing.T) {
+	dispatch, err := json.Marshal(model.Dispatch{TaskID: "task-1"})
+	require.NoError(t, err)
+	store := journalStore()
+	modelClient := &sequenceModel{steps: []llm.Step{
+		{ToolCalls: []llm.ToolCall{
+			{ID: "call_1", Name: "echo", Arguments: `{"text":"one"}`},
+			{ID: "call_2", Name: "echo", Arguments: `{"text":"two"}`},
+		}},
+		{Children: []llm.ChildSpec{{Prompt: "research", ModelTier: "flash"}}},
+	}}
+	tools := new(fakeTools)
+	publisher := new(fakePublisher)
+
+	toolProcessor(store, modelClient, tools, publisher).Handle(context.Background(), &fakeTaskDelivery{body: dispatch})
+
+	require.Equal(t, []string{"call_1", "call_2"}, []string{tools.calls[0].ID, tools.calls[1].ID})
+	replies := modelClient.messages[1][3:]
+	require.Equal(t, "call_1", replies[0].ToolCallID)
+	require.Equal(t, "call_2", replies[1].ToolCallID)
+	require.Equal(t, model.OutcomeSpawned, publisher.outcome.Kind)
+	require.Equal(t, 4, publisher.outcome.SpawnSeq, "model 0, tools 1-2, model 3, spawn 4")
+	for sequence, kind := range map[int]model.Kind{0: model.KindModelCall, 1: model.KindToolCall, 2: model.KindToolCall, 3: model.KindModelCall, 4: model.KindSpawn} {
+		require.Equal(t, kind, store.entries[sequence].Kind)
+	}
+}
+
+func TestProcessorFailsTaskOnToolInfrastructureError(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		err       error
+		permanent bool
+	}{
+		{name: "transient", err: errors.New("disk unavailable"), permanent: false},
+		{name: "permanent", err: fmt.Errorf("claim abandoned: %w", model.ErrPermanent), permanent: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dispatch, err := json.Marshal(model.Dispatch{TaskID: "task-1"})
+			require.NoError(t, err)
+			modelClient := &sequenceModel{steps: []llm.Step{{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "echo"}}}}}
+			publisher := new(fakePublisher)
+
+			toolProcessor(journalStore(), modelClient, &fakeTools{err: test.err}, publisher).Handle(context.Background(), &fakeTaskDelivery{body: dispatch})
+
+			require.Equal(t, model.OutcomeFailed, publisher.outcome.Kind)
+			require.Equal(t, test.permanent, publisher.outcome.Permanent)
+			require.Contains(t, publisher.outcome.Error, test.err.Error())
+		})
+	}
+}
+
+func TestProcessorDoesNotCompleteOnToolCallWithoutTools(t *testing.T) {
+	dispatch, err := json.Marshal(model.Dispatch{TaskID: "task-1"})
+	require.NoError(t, err)
+	modelClient := &sequenceModel{steps: []llm.Step{{Result: "", ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "echo"}}}}}
+	publisher := new(fakePublisher)
+
+	toolProcessor(journalStore(), modelClient, nil, publisher).Handle(context.Background(), &fakeTaskDelivery{body: dispatch})
+
+	require.Equal(t, model.OutcomeFailed, publisher.outcome.Kind, "previously this silently completed with an empty result")
+	require.Contains(t, publisher.outcome.Error, "no tools are configured")
+}

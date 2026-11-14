@@ -35,7 +35,7 @@ func (d *DeepSeek) Step(ctx context.Context, tier, runID string, messages []Mess
 	}
 	requestBody := chatRequest{
 		Model:         modelForTier(tier),
-		Messages:      messages,
+		Messages:      apiMessages(messages),
 		Tools:         apiTools(tools),
 		Temperature:   0,
 		Stream:        true,
@@ -75,7 +75,7 @@ func modelForTier(tier string) string {
 
 type chatRequest struct {
 	Model         string            `json:"model"`
-	Messages      []Message         `json:"messages"`
+	Messages      []apiMessage      `json:"messages"`
 	Tools         []apiTool         `json:"tools,omitempty"`
 	Temperature   float64           `json:"temperature"`
 	Stream        bool              `json:"stream"`
@@ -85,6 +85,42 @@ type chatRequest struct {
 
 type streamOptions struct {
 	IncludeUsage bool `json:"include_usage"`
+}
+
+// apiMessage is the OpenAI-compatible wire shape. It differs from Message
+// only in how tool calls are nested; Message stays flat because it is what
+// the journal hashes.
+type apiMessage struct {
+	Role       Role          `json:"role"`
+	Content    string        `json:"content"`
+	ToolCalls  []apiToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string        `json:"tool_call_id,omitempty"`
+}
+
+type apiToolCall struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+func apiMessages(messages []Message) []apiMessage {
+	result := make([]apiMessage, 0, len(messages))
+	for _, message := range messages {
+		api := apiMessage{Role: message.Role, Content: message.Content, ToolCallID: message.ToolCallID}
+		for _, call := range message.ToolCalls {
+			var wire apiToolCall
+			wire.ID = call.ID
+			wire.Type = "function"
+			wire.Function.Name = call.Name
+			wire.Function.Arguments = call.Arguments
+			api.ToolCalls = append(api.ToolCalls, wire)
+		}
+		result = append(result, api)
+	}
+	return result
 }
 
 type apiTool struct {
@@ -114,6 +150,8 @@ type streamChunk struct {
 		Delta struct {
 			Content   string `json:"content"`
 			ToolCalls []struct {
+				Index    int    `json:"index"`
+				ID       string `json:"id"`
 				Function struct {
 					Name      string `json:"name"`
 					Arguments string `json:"arguments"`
@@ -121,17 +159,20 @@ type streamChunk struct {
 			} `json:"tool_calls"`
 		} `json:"delta"`
 	} `json:"choices"`
-	Usage struct {
+	Usage *struct {
 		PromptTokens         int `json:"prompt_tokens"`
 		CompletionTokens     int `json:"completion_tokens"`
 		PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
 	} `json:"usage"`
 }
 
+// readStream reassembles a streamed response. Tool calls arrive in fragments:
+// the first fragment for an index carries its ID and name, and the arguments
+// string is split across any number of later fragments for the same index.
 func readStream(body io.Reader, onToken func(string)) (Step, error) {
 	var result strings.Builder
 	var usage Usage
-	var toolCall *ToolCall
+	var calls []ToolCall
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 8<<10), 1<<20)
 	for scanner.Scan() {
@@ -147,7 +188,9 @@ func readStream(body io.Reader, onToken func(string)) (Step, error) {
 		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			return Step{}, fmt.Errorf("decode deepseek stream: %w", err)
 		}
-		usage = Usage{PromptTokens: chunk.Usage.PromptTokens, CompletionTokens: chunk.Usage.CompletionTokens, CachedTokens: chunk.Usage.PromptCacheHitTokens}
+		if chunk.Usage != nil {
+			usage = Usage{PromptTokens: chunk.Usage.PromptTokens, CompletionTokens: chunk.Usage.CompletionTokens, CachedTokens: chunk.Usage.PromptCacheHitTokens}
+		}
 		if len(chunk.Choices) == 0 {
 			continue
 		}
@@ -158,27 +201,52 @@ func readStream(body io.Reader, onToken func(string)) (Step, error) {
 				onToken(delta.Content)
 			}
 		}
-		if len(delta.ToolCalls) > 0 {
-			call := delta.ToolCalls[0].Function
-			if toolCall == nil {
-				toolCall = &ToolCall{Name: call.Name}
+		for _, fragment := range delta.ToolCalls {
+			if fragment.Index < 0 || fragment.Index > 63 {
+				return Step{}, fmt.Errorf("deepseek tool call index %d out of range", fragment.Index)
 			}
-			toolCall.Args = append(toolCall.Args, call.Arguments...)
+			for len(calls) <= fragment.Index {
+				calls = append(calls, ToolCall{})
+			}
+			call := &calls[fragment.Index]
+			if fragment.ID != "" {
+				call.ID = fragment.ID
+			}
+			if fragment.Function.Name != "" {
+				call.Name = fragment.Function.Name
+			}
+			call.Arguments += fragment.Function.Arguments
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		return Step{}, err
 	}
-	step := Step{Result: result.String(), ToolCall: toolCall, Usage: usage}
-	if toolCall != nil && toolCall.Name == "spawn" {
+	return toStep(result.String(), calls, usage)
+}
+
+// toStep turns a spawn call into Children. Spawn wins when the model mixes it
+// with other calls: the turn suspends for fan-in, and the conversation never
+// records those other calls, so no unanswered tool call is left behind.
+func toStep(content string, calls []ToolCall, usage Usage) (Step, error) {
+	step := Step{Result: content, Usage: usage}
+	for _, call := range calls {
+		if call.Name != SpawnName {
+			continue
+		}
 		var request struct {
 			Children []ChildSpec `json:"children"`
 		}
-		if err := json.Unmarshal(toolCall.Args, &request); err != nil {
+		if err := json.Unmarshal([]byte(call.Arguments), &request); err != nil {
 			return Step{}, fmt.Errorf("decode spawn arguments: %w", err)
 		}
 		step.Children = request.Children
-		step.ToolCall = nil
+		return step, nil
 	}
+	for _, call := range calls {
+		if call.Name == "" {
+			return Step{}, fmt.Errorf("deepseek tool call %q has no name", call.ID)
+		}
+	}
+	step.ToolCalls = calls
 	return step, nil
 }
