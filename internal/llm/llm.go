@@ -52,6 +52,9 @@ func SpawnTool(maxChildren int) ToolSpec {
 	}
 }
 
+// Usage mirrors the provider's report. CachedTokens (DeepSeek's
+// prompt_cache_hit_tokens) is the cached part of PromptTokens, not an addition
+// to it.
 type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`

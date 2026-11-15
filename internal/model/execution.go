@@ -66,14 +66,19 @@ type Dispatch struct {
 	ModelTier string `json:"model_tier"`
 }
 
+// Usage follows the provider's counting: PromptTokens is the whole input,
+// and CachedTokens is the part of it served from the provider's prompt cache.
+// Cached tokens are a subset of the prompt, not extra tokens.
 type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 	CachedTokens     int `json:"cached_tokens"`
 }
 
+// Total is every token the call processed. CachedTokens is deliberately not
+// added: it is already inside PromptTokens.
 func (u Usage) Total() int {
-	return u.PromptTokens + u.CompletionTokens + u.CachedTokens
+	return u.PromptTokens + u.CompletionTokens
 }
 
 type OutcomeKind string
