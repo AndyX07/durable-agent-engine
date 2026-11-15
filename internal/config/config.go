@@ -32,6 +32,9 @@ type Config struct {
 	MaxTurns    int
 	MaxDepth    int
 
+	// Workspace: each run gets WorkspaceRoot/<run_id>, shared by its tasks
+	WorkspaceRoot string
+
 	// Semaphore
 	SemLimitFlash int
 	SemLimitPro   int
@@ -78,6 +81,8 @@ func Load() (Config, error) {
 		MaxChildren: num("MAX_CHILDREN", 5),
 		MaxTurns:    num("MAX_TURNS", 12),
 		MaxDepth:    num("MAX_DEPTH", 3),
+
+		WorkspaceRoot: env("WORKSPACE_ROOT", "./.workspace"),
 
 		SemLimitFlash: num("SEM_LIMIT_FLASH", 32),
 		SemLimitPro:   num("SEM_LIMIT_PRO", 8),

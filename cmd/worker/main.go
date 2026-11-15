@@ -65,7 +65,11 @@ func main() {
 	} else {
 		log.Printf("DEEPSEEK_API_KEY is unset; worker using scripted model")
 	}
-	toolRegistry, err := tools.NewRegistry()
+	workspace, err := tools.NewWorkspace(cfg.WorkspaceRoot)
+	if err != nil {
+		log.Fatal(err)
+	}
+	toolRegistry, err := tools.NewRegistry(workspace.Tools()...)
 	if err != nil {
 		log.Fatal(err)
 	}

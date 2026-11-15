@@ -54,6 +54,16 @@ services:
       postgres:
         condition: service_healthy
 
+  # Named volumes start root-owned; the app runs as uid 10001, so hand the
+  # workspace to it once before any worker writes.
+  workspace-init:
+    image: alpine:3.21
+    container_name: dae-workspace-init
+    user: "0:0"
+    command: ["/bin/sh", "-c", "mkdir -p /data/workspace && chown -R 10001:10001 /data/workspace"]
+    volumes:
+      - workspace:/data/workspace
+
   coordinator:
     build:
       context: ..
@@ -91,10 +101,15 @@ services:
       REDIS_URL: redis://redis:6379/0
       WORKER_ID: worker-1
       WORKER_TIERS: flash,pro
+      WORKSPACE_ROOT: /data/workspace
     command: ["/app/worker"]
+    volumes:
+      - workspace:/data/workspace
     depends_on:
       coordinator:
         condition: service_started
+      workspace-init:
+        condition: service_completed_successfully
 
   worker-2:
     image: dae-app:local
@@ -108,10 +123,15 @@ services:
       REDIS_URL: redis://redis:6379/0
       WORKER_ID: worker-2
       WORKER_TIERS: flash,pro
+      WORKSPACE_ROOT: /data/workspace
     command: ["/app/worker"]
+    volumes:
+      - workspace:/data/workspace
     depends_on:
       coordinator:
         condition: service_started
+      workspace-init:
+        condition: service_completed_successfully
 
   worker-3:
     image: dae-app:local
@@ -125,10 +145,15 @@ services:
       REDIS_URL: redis://redis:6379/0
       WORKER_ID: worker-3
       WORKER_TIERS: flash,pro
+      WORKSPACE_ROOT: /data/workspace
     command: ["/app/worker"]
+    volumes:
+      - workspace:/data/workspace
     depends_on:
       coordinator:
         condition: service_started
+      workspace-init:
+        condition: service_completed_successfully
 
   worker-4:
     image: dae-app:local
@@ -142,10 +167,16 @@ services:
       REDIS_URL: redis://redis:6379/0
       WORKER_ID: worker-4
       WORKER_TIERS: flash,pro
+      WORKSPACE_ROOT: /data/workspace
     command: ["/app/worker"]
+    volumes:
+      - workspace:/data/workspace
     depends_on:
       coordinator:
         condition: service_started
+      workspace-init:
+        condition: service_completed_successfully
 
 volumes:
   pgdata:
+  workspace:
