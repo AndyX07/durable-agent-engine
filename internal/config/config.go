@@ -35,6 +35,9 @@ type Config struct {
 	// Workspace: each run gets WorkspaceRoot/<run_id>, shared by its tasks
 	WorkspaceRoot string
 
+	// Notify: the endpoint the notify tool posts to; empty disables the tool
+	NotifyURL string
+
 	// Semaphore
 	SemLimitFlash int
 	SemLimitPro   int
@@ -84,6 +87,7 @@ func Load() (Config, error) {
 		MaxDepth:    num("MAX_DEPTH", 3),
 
 		WorkspaceRoot: env("WORKSPACE_ROOT", "./.workspace"),
+		NotifyURL:     env("NOTIFY_URL", ""),
 
 		SemLimitFlash: num("SEM_LIMIT_FLASH", 32),
 		SemLimitPro:   num("SEM_LIMIT_PRO", 8),

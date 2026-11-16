@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -97,10 +98,11 @@ func (r Runner) Run(ctx context.Context, task *model.Task, seq int, call llm.Too
 
 	result, err := r.execute(ctx, tool, task, call.Arguments)
 	if err != nil {
-		// The claim stays unresolved, so a retry treats the effect as unknown.
-		// Repeating an idempotent tool is harmless, so release its claim and
-		// let the retry run it straight away instead of waiting for staleness.
-		if tool.Idempotent() {
+		// Normally the claim stays unresolved and a retry treats the effect as
+		// unknown. Release it — so the retry runs straight away instead of
+		// waiting for staleness — only when running again is known to be safe:
+		// the tool is idempotent, or the effect certainly did not happen.
+		if tool.Idempotent() || errors.Is(err, tools.ErrNotPerformed) {
 			if releaseErr := r.Store.ReleaseToolCall(context.WithoutCancel(ctx), claim.Key, claim.Owner); releaseErr != nil {
 				r.logf("task %s: release %s claim: %v", task.ID, call.Name, releaseErr)
 			}

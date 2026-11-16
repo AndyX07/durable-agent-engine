@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -272,4 +273,13 @@ func TestKeyCoversPositionAndContent(t *testing.T) {
 	require.NotEqual(t, base, Key("run", "other", 3, "write_file", canonicalArguments(`{"path":"a.md","content":"x"}`)))
 	require.Equal(t, []byte(`{"path":`), canonicalArguments(`{"path":`), "invalid JSON is used as written")
 	require.Equal(t, journal.Hash(canonicalArguments(`{"b":1,"a":2}`)), journal.Hash([]byte(`{"a":2,"b":1}`)))
+}
+
+func TestRunReleasesANonIdempotentClaimWhenNothingWasSent(t *testing.T) {
+	ledgerStore := newMemoryStore()
+	tool := &countingTool{idempotent: false, err: fmt.Errorf("%w: connection refused", tools.ErrNotPerformed)}
+
+	_, err := runner(t, ledgerStore, tool).Run(context.Background(), task, 3, effectCall())
+	require.ErrorIs(t, err, tools.ErrNotPerformed)
+	require.Empty(t, ledgerStore.rows, "the effect certainly did not happen, so the retry may run it")
 }

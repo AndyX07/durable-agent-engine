@@ -56,6 +56,20 @@ services:
 
   # Named volumes start root-owned; the app runs as uid 10001, so hand the
   # workspace to it once before any worker writes.
+  # Stand-in for an external notification API. It records every message it
+  # receives, so duplicates are counted from what arrived. NOTIFIER_DELAY_SECONDS
+  # holds each reply after recording, to widen the crash window for demos.
+  notifier:
+    image: dae-app:local
+    container_name: dae-notifier
+    restart: on-failure
+    environment:
+      NOTIFIER_ADDR: :8090
+      NOTIFIER_DELAY_SECONDS: ${NOTIFIER_DELAY_SECONDS:-0}
+    command: ["/app/notifier"]
+    ports:
+      - "8090:8090"
+
   workspace-init:
     image: alpine:3.21
     container_name: dae-workspace-init
@@ -102,11 +116,14 @@ services:
       WORKER_ID: worker-1
       WORKER_TIERS: flash,pro
       WORKSPACE_ROOT: /data/workspace
+      NOTIFY_URL: http://notifier:8090/notify
     command: ["/app/worker"]
     volumes:
       - workspace:/data/workspace
     depends_on:
       coordinator:
+        condition: service_started
+      notifier:
         condition: service_started
       workspace-init:
         condition: service_completed_successfully
@@ -124,11 +141,14 @@ services:
       WORKER_ID: worker-2
       WORKER_TIERS: flash,pro
       WORKSPACE_ROOT: /data/workspace
+      NOTIFY_URL: http://notifier:8090/notify
     command: ["/app/worker"]
     volumes:
       - workspace:/data/workspace
     depends_on:
       coordinator:
+        condition: service_started
+      notifier:
         condition: service_started
       workspace-init:
         condition: service_completed_successfully
@@ -146,11 +166,14 @@ services:
       WORKER_ID: worker-3
       WORKER_TIERS: flash,pro
       WORKSPACE_ROOT: /data/workspace
+      NOTIFY_URL: http://notifier:8090/notify
     command: ["/app/worker"]
     volumes:
       - workspace:/data/workspace
     depends_on:
       coordinator:
+        condition: service_started
+      notifier:
         condition: service_started
       workspace-init:
         condition: service_completed_successfully
@@ -168,11 +191,14 @@ services:
       WORKER_ID: worker-4
       WORKER_TIERS: flash,pro
       WORKSPACE_ROOT: /data/workspace
+      NOTIFY_URL: http://notifier:8090/notify
     command: ["/app/worker"]
     volumes:
       - workspace:/data/workspace
     depends_on:
       coordinator:
+        condition: service_started
+      notifier:
         condition: service_started
       workspace-init:
         condition: service_completed_successfully

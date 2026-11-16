@@ -70,7 +70,14 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	toolRegistry, err := tools.NewRegistry(workspace.Tools()...)
+	available := workspace.Tools()
+	if cfg.NotifyURL != "" {
+		available = append(available, tools.NewNotify(cfg.NotifyURL, nil))
+		log.Printf("notify tool posts to %s", cfg.NotifyURL)
+	} else {
+		log.Printf("NOTIFY_URL is unset; notify tool disabled")
+	}
+	toolRegistry, err := tools.NewRegistry(available...)
 	if err != nil {
 		log.Fatal(err)
 	}
