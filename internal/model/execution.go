@@ -111,6 +111,20 @@ type Outcome struct {
 	Usage     Usage       `json:"usage"`
 }
 
+// ToolClaim is one row of the side-effect ledger (tool_calls) as it is first
+// written. Key identifies the call; Owner identifies one attempt to run it and
+// is unique per claim, so a stale owner can never store a result over a newer
+// one.
+type ToolClaim struct {
+	Key      string
+	RunID    string
+	TaskID   string
+	StepSeq  int
+	ToolName string
+	ArgsHash string
+	Owner    string
+}
+
 type OutboxRow struct {
 	ID         int64
 	RoutingKey string

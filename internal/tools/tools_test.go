@@ -41,27 +41,26 @@ func TestRegistryRejectsDuplicateAndReservedNames(t *testing.T) {
 	require.Error(t, err)
 }
 
-func TestRegistryRunsKnownTool(t *testing.T) {
+func TestRegistryLooksUpTools(t *testing.T) {
 	registry, err := NewRegistry(echoTool{name: "echo"})
 	require.NoError(t, err)
-	result, err := registry.Run(context.Background(), &model.Task{}, llm.ToolCall{Name: "echo", Arguments: `{"text":"hi"}`})
+	tool, ok := registry.Lookup("echo")
+	require.True(t, ok)
+	result, err := tool.Execute(context.Background(), &model.Task{}, `{"text":"hi"}`)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"echo":"hi"}`, string(result))
+
+	_, ok = registry.Lookup("missing")
+	require.False(t, ok)
 }
 
-func TestRegistryReportsModelMistakesAsResults(t *testing.T) {
-	registry, err := NewRegistry(echoTool{name: "echo"})
-	require.NoError(t, err)
-
-	result, err := registry.Run(context.Background(), &model.Task{}, llm.ToolCall{Name: "missing"})
-	require.NoError(t, err, "an unknown tool is the model's mistake, not a task failure")
-	require.JSONEq(t, `{"error":"unknown tool \"missing\""}`, string(result))
-
-	result, err = registry.Run(context.Background(), &model.Task{}, llm.ToolCall{Name: "echo", Arguments: `{"text":`})
-	require.NoError(t, err)
+func TestToolReportsBadArgumentsAsResults(t *testing.T) {
+	tool := echoTool{name: "echo"}
+	result, err := tool.Execute(context.Background(), &model.Task{}, `{"text":`)
+	require.NoError(t, err, "malformed arguments are the model's mistake, not a task failure")
 	require.Contains(t, string(result), "invalid arguments")
 
-	result, err = registry.Run(context.Background(), &model.Task{}, llm.ToolCall{Name: "echo", Arguments: ""})
+	result, err = tool.Execute(context.Background(), &model.Task{}, "")
 	require.NoError(t, err, "an empty argument string is treated as {}")
 	require.JSONEq(t, `{"echo":""}`, string(result))
 }

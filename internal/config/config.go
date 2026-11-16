@@ -42,6 +42,7 @@ type Config struct {
 
 	// Recovery timings
 	ClaimReclaim time.Duration
+	ToolTimeout  time.Duration
 	StuckPending time.Duration
 
 	// Budget
@@ -89,6 +90,7 @@ func Load() (Config, error) {
 		SemTTL:        secs("SEM_TTL_SECONDS", 300),
 
 		ClaimReclaim: secs("CLAIM_RECLAIM_SECONDS", 120),
+		ToolTimeout:  secs("TOOL_TIMEOUT_SECONDS", 60),
 		StuckPending: secs("STUCK_PENDING_SECONDS", 180),
 
 		RunTokenBudget:   num("RUN_TOKEN_BUDGET", 200000),
@@ -123,6 +125,12 @@ func (c Config) validate() error {
 	if c.SemTTL < c.Lease {
 		return fmt.Errorf("SEM_TTL_SECONDS (%s) should be at least LEASE_SECONDS (%s)",
 			c.SemTTL, c.Lease)
+	}
+	// A tool claim older than CLAIM_RECLAIM_SECONDS is presumed abandoned. That
+	// only holds if no call can legitimately run that long.
+	if c.ClaimReclaim <= c.ToolTimeout {
+		return fmt.Errorf("CLAIM_RECLAIM_SECONDS (%s) must exceed TOOL_TIMEOUT_SECONDS (%s)",
+			c.ClaimReclaim, c.ToolTimeout)
 	}
 	if c.MaxAttempts < 1 {
 		return fmt.Errorf("MAX_ATTEMPTS must be at least 1")

@@ -10,6 +10,7 @@ import (
 
 	"github.com/AndyX07/durable-agent-engine/internal/broker"
 	"github.com/AndyX07/durable-agent-engine/internal/config"
+	"github.com/AndyX07/durable-agent-engine/internal/ledger"
 	"github.com/AndyX07/durable-agent-engine/internal/llm"
 	"github.com/AndyX07/durable-agent-engine/internal/semaphore"
 	"github.com/AndyX07/durable-agent-engine/internal/store"
@@ -73,8 +74,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	toolRunner := ledger.Runner{
+		Store: db, Tools: toolRegistry, WorkerID: cfg.WorkerID,
+		ReclaimAfter: cfg.ClaimReclaim, ToolTimeout: cfg.ToolTimeout, Logger: log.Default(),
+	}
 	processor := worker.Processor{
-		Store: db, Publisher: queue, Model: modelClient, Semaphore: modelSemaphore, Tokens: tokenPublisher, Tools: toolRegistry, WorkerID: cfg.WorkerID,
+		Store: db, Publisher: queue, Model: modelClient, Semaphore: modelSemaphore, Tokens: tokenPublisher, Tools: toolRunner, WorkerID: cfg.WorkerID,
 		Lease: cfg.Lease, HeartbeatInterval: cfg.Heartbeat, MaxChildren: cfg.MaxChildren, MaxDepth: cfg.MaxDepth,
 		MaxTurns: cfg.MaxTurns, InFlight: &inFlight, Slot: slot, Logger: log.Default(),
 	}

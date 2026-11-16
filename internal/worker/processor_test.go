@@ -369,7 +369,7 @@ type fakeTools struct {
 func (f *fakeTools) Specs() []llm.ToolSpec {
 	return []llm.ToolSpec{{Name: "echo", Description: "echo", Schema: json.RawMessage(`{"type":"object"}`)}}
 }
-func (f *fakeTools) Run(_ context.Context, _ *model.Task, call llm.ToolCall) (json.RawMessage, error) {
+func (f *fakeTools) Run(_ context.Context, _ *model.Task, _ int, call llm.ToolCall) (json.RawMessage, error) {
 	f.calls = append(f.calls, call)
 	if f.err != nil {
 		return nil, f.err

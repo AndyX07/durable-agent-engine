@@ -55,14 +55,11 @@ func (r *Registry) Specs() []llm.ToolSpec {
 	return specs
 }
 
-// Run executes one call. An unknown name is the model's mistake, so it comes
-// back as a result rather than failing the task.
-func (r *Registry) Run(ctx context.Context, task *model.Task, call llm.ToolCall) (json.RawMessage, error) {
-	tool, ok := r.byName[call.Name]
-	if !ok {
-		return ErrorResult(fmt.Sprintf("unknown tool %q", call.Name)), nil
-	}
-	return tool.Execute(ctx, task, call.Arguments)
+// Lookup finds a tool by name. Running it is the ledger's job, because every
+// execution must go through a claim.
+func (r *Registry) Lookup(name string) (Tool, bool) {
+	tool, ok := r.byName[name]
+	return tool, ok
 }
 
 // ErrorResult is the result shape for a problem the model should see and

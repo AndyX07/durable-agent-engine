@@ -34,11 +34,12 @@ type TokenPublisher interface {
 	PublishToken(context.Context, model.Token) error
 }
 
-// ToolRunner executes the model's tool calls. Run's error fails the task; a
-// problem the model should handle comes back inside the result.
+// ToolRunner executes the model's tool calls. seq is the call's journal step,
+// which is part of how the side-effect ledger identifies the call. Run's error
+// fails the task; a problem the model should handle comes back in the result.
 type ToolRunner interface {
 	Specs() []llm.ToolSpec
-	Run(context.Context, *model.Task, llm.ToolCall) (json.RawMessage, error)
+	Run(ctx context.Context, task *model.Task, seq int, call llm.ToolCall) (json.RawMessage, error)
 }
 
 type TaskDelivery interface {
@@ -216,16 +217,18 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 	p.publishFailure(ctx, delivery, task, fmt.Errorf("maximum turns (%d) exceeded", maxTurns), usage)
 }
 
-// runTool journals one tool call. On replay the recorded result comes back
-// without executing the tool again.
+// runTool journals one tool call, with the ledger inside the journal step: the
+// journal replays calls a completed step already made, and the ledger covers
+// the window the journal cannot, a crash after the tool ran but before its
+// result was journaled.
 func (p Processor) runTool(ctx context.Context, journal *journal.Journal, seq int, task *model.Task, call llm.ToolCall) (json.RawMessage, error) {
 	result, _, err := journal.Step(ctx, seq, model.KindToolCall, call, func() (json.RawMessage, error) {
 		if p.Tools == nil {
 			return nil, fmt.Errorf("model called tool %q but no tools are configured", call.Name)
 		}
-		result, err := p.Tools.Run(ctx, task, call)
+		result, err := p.Tools.Run(ctx, task, seq, call)
 		if err != nil {
-			return nil, fmt.Errorf("tool %s: %w", call.Name, err)
+			return nil, err
 		}
 		if !json.Valid(result) {
 			return nil, fmt.Errorf("tool %s returned invalid JSON", call.Name)
