@@ -164,6 +164,13 @@ func (t writeFile) Execute(_ context.Context, task *model.Task, arguments string
 	}
 	if dir := path.Dir(target); dir != "." {
 		if err := root.MkdirAll(filepath.FromSlash(dir), 0o755); err != nil {
+			// The MkdirAll error alone is not enough to tell a symlink leading
+			// outside from a file in the way: Go 1.25.0 reports the escape as
+			// "file exists", later releases as an escape. Asking the root
+			// directly gives the same answer on every version.
+			if _, statErr := root.Stat(filepath.FromSlash(dir)); isEscape(statErr) {
+				return ErrorResult(fmt.Sprintf("%s escapes the run workspace", dir)), nil
+			}
 			// A file where a directory is needed shows up differently per OS:
 			// ENOTDIR on Linux, "already exists" or "not found" elsewhere.
 			if errors.Is(err, syscall.ENOTDIR) || errors.Is(err, fs.ErrExist) || errors.Is(err, fs.ErrNotExist) {
