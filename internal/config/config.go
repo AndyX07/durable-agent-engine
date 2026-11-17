@@ -47,6 +47,7 @@ type Config struct {
 	ClaimReclaim time.Duration
 	ToolTimeout  time.Duration
 	StuckPending time.Duration
+	ReaperEvery  time.Duration
 
 	// Budget
 	RunTokenBudget   int
@@ -96,6 +97,7 @@ func Load() (Config, error) {
 		ClaimReclaim: secs("CLAIM_RECLAIM_SECONDS", 120),
 		ToolTimeout:  secs("TOOL_TIMEOUT_SECONDS", 60),
 		StuckPending: secs("STUCK_PENDING_SECONDS", 180),
+		ReaperEvery:  secs("REAPER_INTERVAL_SECONDS", 5),
 
 		RunTokenBudget:   num("RUN_TOKEN_BUDGET", 200000),
 		EstTokensPerTask: num("EST_TOKENS_PER_TASK", 8000),

@@ -199,9 +199,13 @@ func (s *Store) ReapExpired(ctx context.Context, maxAttempts, estimate, limit in
 			return false, err
 		}
 
-		outcome := model.Outcome{TaskID: taskID, Attempt: attempt, Kind: model.OutcomeFailed, Error: "task lease expired"}
+		// attempt is the new value; the attempt that expired is the one before.
+		// Events name the attempt that ended, which is what the single-ownership
+		// check counts on.
+		ended := attempt - 1
+		outcome := model.Outcome{TaskID: taskID, Attempt: ended, Kind: model.OutcomeFailed, Error: "task lease expired"}
 		if status == model.StatusPending {
-			if err := appendEvent(ctx, tx, transition.runID, "task_retried", map[string]any{"task_id": taskID, "attempt": attempt}); err != nil {
+			if err := appendEvent(ctx, tx, transition.runID, "task_retried", map[string]any{"task_id": taskID, "attempt": ended, "next_attempt": attempt}); err != nil {
 				return false, err
 			}
 			if err := enqueue(ctx, tx, queuedTask{id: taskID, runID: transition.runID, modelTier: transition.modelTier}); err != nil {
@@ -493,7 +497,7 @@ func (s *Store) ApplyFailed(ctx context.Context, outcome model.Outcome, maxAttem
 		if err := reconcileBudget(ctx, tx, transition.runID, outcome.Usage.Total(), 0); err != nil {
 			return false, err
 		}
-		if err := appendEvent(ctx, tx, transition.runID, "task_retried", map[string]any{"task_id": outcome.TaskID, "attempt": outcome.Attempt + 1, "tokens": outcome.Usage.Total()}); err != nil {
+		if err := appendEvent(ctx, tx, transition.runID, "task_retried", map[string]any{"task_id": outcome.TaskID, "attempt": outcome.Attempt, "next_attempt": outcome.Attempt + 1, "tokens": outcome.Usage.Total()}); err != nil {
 			return false, err
 		}
 		if err := enqueue(ctx, tx, queuedTask{id: outcome.TaskID, runID: transition.runID, modelTier: transition.modelTier}); err != nil {

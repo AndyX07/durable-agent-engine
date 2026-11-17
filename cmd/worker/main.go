@@ -59,12 +59,14 @@ func main() {
 	go func() {
 		heartbeats <- worker.RunHeartbeats(ctx, db, cfg.WorkerID, cfg.WorkerTiers, func() int { return int(inFlight.Load()) }, cfg.Heartbeat)
 	}()
-	var modelClient llm.Model = llm.NewScripted(nil, nil)
+	// Without an API key the worker follows playbook prompts (the chaos harness)
+	// and answers anything else with a fixed reply.
+	var modelClient llm.Model = llm.PlaybookModel{}
 	if cfg.DeepSeekAPIKey != "" {
 		modelClient = llm.NewDeepSeek(cfg.DeepSeekAPIKey, cfg.DeepSeekBaseURL)
 		log.Printf("worker using DeepSeek model client")
 	} else {
-		log.Printf("DEEPSEEK_API_KEY is unset; worker using scripted model")
+		log.Printf("DEEPSEEK_API_KEY is unset; worker using the playbook model")
 	}
 	workspace, err := tools.NewWorkspace(cfg.WorkspaceRoot)
 	if err != nil {

@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-const reaperInterval = 5 * time.Second
+const defaultReaperInterval = 5 * time.Second
 
 type RecoveryStore interface {
 	ReapExpired(context.Context, int, int, int) (int, error)
@@ -21,6 +21,7 @@ type Reapers struct {
 	MaxAttempts      int
 	EstTokensPerTask int
 	StuckPending     time.Duration
+	Interval         time.Duration
 	BatchSize        int
 	Logger           *log.Logger
 }
@@ -43,7 +44,11 @@ func (r Reapers) Drain(ctx context.Context) {
 
 func (r Reapers) Run(ctx context.Context) {
 	r.Drain(ctx)
-	ticker := time.NewTicker(reaperInterval)
+	interval := r.Interval
+	if interval <= 0 {
+		interval = defaultReaperInterval
+	}
+	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
 		select {

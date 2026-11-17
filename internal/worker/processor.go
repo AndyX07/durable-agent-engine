@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/AndyX07/durable-agent-engine/internal/crashpoint"
 	"github.com/AndyX07/durable-agent-engine/internal/journal"
 	"github.com/AndyX07/durable-agent-engine/internal/llm"
 	"github.com/AndyX07/durable-agent-engine/internal/model"
@@ -98,6 +99,7 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 		return
 	}
 
+	crashpoint.Hit("worker.after_claim")
 	p.InFlight.Add(1)
 	defer p.InFlight.Add(-1)
 	agentCtx, abandon := context.WithCancel(ctx)
@@ -169,6 +171,7 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 			p.publishFailure(ctx, delivery, task, fmt.Errorf("decode journaled model step: %w", err), usage)
 			return
 		}
+		crashpoint.Hit("worker.after_model_call")
 		if !replayed {
 			usage.PromptTokens += step.Usage.PromptTokens
 			usage.CompletionTokens += step.Usage.CompletionTokens

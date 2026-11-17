@@ -49,7 +49,7 @@ func main() {
 	relay := coord.OutboxRelay{Store: db, Publisher: queue, IsConnectionError: broker.IsConnectionError, Logger: log.Default()}
 	reapers := coord.Reapers{
 		Store: db, MaxAttempts: cfg.MaxAttempts, EstTokensPerTask: cfg.EstTokensPerTask,
-		StuckPending: cfg.StuckPending, Logger: log.Default(),
+		StuckPending: cfg.StuckPending, Interval: cfg.ReaperEvery, Logger: log.Default(),
 	}
 	go relay.Run(ctx)
 	go reapers.Run(ctx)

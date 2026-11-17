@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 
+	"github.com/AndyX07/durable-agent-engine/internal/crashpoint"
 	"github.com/AndyX07/durable-agent-engine/internal/model"
 	"github.com/AndyX07/durable-agent-engine/internal/store"
 )
@@ -68,6 +69,9 @@ func (a ResultApplier) Apply(ctx context.Context, delivery Delivery) {
 	if !applied {
 		a.logf("fenced outcome for task %s", outcome.TaskID)
 	}
+	// Applied (or fenced) but not yet acknowledged: a crash here redelivers
+	// the outcome, which the fence must then reject as a duplicate.
+	crashpoint.Hit("applier.after_commit")
 	_ = delivery.Ack(false)
 }
 
