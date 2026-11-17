@@ -183,3 +183,32 @@ func TestStepReturnsTheStoredFormOnFirstRunAndReplay(t *testing.T) {
 	require.True(t, replayed)
 	require.Equal(t, string(again), string(live), "first run and replay see the same bytes")
 }
+
+func TestGuardProtectsWritesButNotReplays(t *testing.T) {
+	ctx := context.Background()
+	store := &fakeStore{}
+	owner, err := Open(ctx, store, "task")
+	require.NoError(t, err)
+	checks := 0
+	owner.Guard = func(context.Context) error { checks++; return nil }
+	_, _, err = owner.Step(ctx, 0, model.KindToolCall, "done", func() (json.RawMessage, error) { return json.RawMessage(`{}`), nil })
+	require.NoError(t, err)
+	_, _, _ = owner.Step(ctx, 1, model.KindToolCall, "unfinished", func() (json.RawMessage, error) { return nil, errors.New("crashed") })
+	require.Equal(t, 2, checks, "every write is checked")
+
+	// A worker that lost the task can still read, but can no longer write:
+	// not a new step, and not a truncation of an unfinished one.
+	zombie, err := Open(ctx, store, "task")
+	require.NoError(t, err)
+	zombie.Guard = func(context.Context) error { return model.ErrFenced }
+	_, replayed, err := zombie.Step(ctx, 0, model.KindToolCall, "done", nil)
+	require.NoError(t, err)
+	require.True(t, replayed)
+	_, _, err = zombie.Step(ctx, 1, model.KindToolCall, "unfinished", func() (json.RawMessage, error) {
+		t.Fatal("a fenced worker must not run the step")
+		return nil, nil
+	})
+	require.ErrorIs(t, err, model.ErrFenced)
+	require.Empty(t, store.truncation, "the replacement's journal was left alone")
+	require.Len(t, store.entries, 2)
+}

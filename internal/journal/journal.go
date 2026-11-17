@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/AndyX07/durable-agent-engine/internal/crashpoint"
 	"github.com/AndyX07/durable-agent-engine/internal/model"
 )
 
@@ -33,6 +34,12 @@ type Journal struct {
 	store   Store
 	taskID  string
 	entries map[int]Entry
+
+	// Guard, when set, runs before every write to the journal and must fail
+	// if the caller no longer owns the task. A worker frozen past its lease
+	// can wake up holding a stale view of the journal; without the guard it
+	// could truncate or write over the steps of the worker that replaced it.
+	Guard func(context.Context) error
 }
 
 func Open(ctx context.Context, store Store, taskID string) (*Journal, error) {
@@ -70,6 +77,15 @@ func (j *Journal) Step(ctx context.Context, seq int, kind model.Kind, request an
 		if entry.Result != nil {
 			return append(json.RawMessage(nil), entry.Result...), true, nil
 		}
+	}
+	// Everything below writes to the journal. Replays above only read, so
+	// they need no check; writes must come from the task's current owner.
+	if j.Guard != nil {
+		if err := j.Guard(ctx); err != nil {
+			return nil, false, err
+		}
+	}
+	if _, ok := j.entries[seq]; ok {
 		if err := j.store.TruncateJournalFrom(ctx, j.taskID, seq); err != nil {
 			return nil, false, err
 		}
@@ -83,10 +99,12 @@ func (j *Journal) Step(ctx context.Context, seq int, kind model.Kind, request an
 		return nil, false, err
 	}
 	j.entries[seq] = Entry{Seq: seq, Kind: kind, RequestHash: hash, Request: canonical}
+	crashpoint.Hit("journal.after_intent." + string(kind)) // intent recorded, nothing done yet
 	result, err = exec()
 	if err != nil {
 		return nil, false, err
 	}
+	crashpoint.Hit("journal.after_exec." + string(kind)) // done, but the result is not recorded
 	// Return what was stored, not what exec produced. A replay can only ever
 	// see the stored form; if the first run used different bytes, everything
 	// built from this result would differ on replay and fail the determinism

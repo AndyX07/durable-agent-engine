@@ -9,9 +9,9 @@ import (
 )
 
 func TestParse(t *testing.T) {
-	require.Nil(t, parse(""))
-	require.Equal(t, map[string]int{"a": 1, "b": 3}, parse("a, b#3"))
-	require.Panics(t, func() { parse("a#0") })
+	require.Nil(t, parse("TEST", ""))
+	require.Equal(t, map[string]int{"a": 1, "b": 3}, parse("TEST", "a, b#3"))
+	require.Panics(t, func() { parse("TEST", "a#0") })
 }
 
 func TestHitIsANoOpWhenNothingIsArmed(t *testing.T) {

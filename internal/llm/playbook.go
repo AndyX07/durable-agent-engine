@@ -1,10 +1,15 @@
 package llm
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
+	"time"
 )
 
 // PlaybookPrefix marks a task prompt as a script for the Playbook model.
@@ -49,9 +54,31 @@ func (p Playbook) Prompt() string {
 // a different worker process reaches the same turn and gets the same answer.
 // A prompt that is not a playbook gets a fixed reply, as the old scripted
 // model gave.
-type PlaybookModel struct{}
+type PlaybookModel struct {
+	// Witness, when set, is told about every call that actually reaches the
+	// model, so the chaos harness can count them from outside the system: a
+	// step replayed from the journal never gets here.
+	Witness  string
+	WorkerID string
+}
 
-func (PlaybookModel) Step(ctx context.Context, _, _ string, messages []Message, _ []ToolSpec, onToken func(string)) (Step, error) {
+// PlaybookCallReport is what the model tells its witness about one call.
+// Key identifies the task by its prompt, which the model sees and the task ID
+// is not part of.
+type PlaybookCallReport struct {
+	RunID    string `json:"run_id"`
+	WorkerID string `json:"worker_id"`
+	Key      string `json:"key"`
+	Turn     int    `json:"turn"`
+}
+
+// PlaybookKey identifies a task by its prompt in witness reports.
+func PlaybookKey(prompt string) string {
+	sum := sha256.Sum256([]byte(prompt))
+	return hex.EncodeToString(sum[:6])
+}
+
+func (m PlaybookModel) Step(ctx context.Context, _, runID string, messages []Message, _ []ToolSpec, onToken func(string)) (Step, error) {
 	if err := ctx.Err(); err != nil {
 		return Step{}, err
 	}
@@ -59,6 +86,7 @@ func (PlaybookModel) Step(ctx context.Context, _, _ string, messages []Message, 
 	if !strings.HasPrefix(prompt, PlaybookPrefix) {
 		return reply("scripted response", onToken), nil
 	}
+	m.report(ctx, PlaybookCallReport{RunID: runID, WorkerID: m.WorkerID, Key: PlaybookKey(prompt), Turn: turn})
 	var playbook Playbook
 	if err := json.Unmarshal([]byte(strings.TrimPrefix(prompt, PlaybookPrefix)), &playbook); err != nil {
 		return Step{}, fmt.Errorf("decode playbook: %w", err)
@@ -117,4 +145,26 @@ func reply(text string, onToken func(string)) Step {
 		onToken(text)
 	}
 	return Step{Result: text}
+}
+
+// report tells the witness about a call. It is best effort: the witness is a
+// test instrument, and failing to reach it must not fail the call.
+func (m PlaybookModel) report(ctx context.Context, call PlaybookCallReport) {
+	if m.Witness == "" {
+		return
+	}
+	body, err := json.Marshal(call)
+	if err != nil {
+		return
+	}
+	reportCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(reportCtx, http.MethodPost, m.Witness, bytes.NewReader(body))
+	if err != nil {
+		return
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if response, err := http.DefaultClient.Do(request); err == nil {
+		response.Body.Close()
+	}
 }

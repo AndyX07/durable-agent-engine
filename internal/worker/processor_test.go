@@ -84,6 +84,10 @@ func (s *countingSemaphore) Acquire(_ context.Context, _ string, holderID string
 type persistentJournalStore struct {
 	task    *model.Task
 	entries map[int]journal.Entry
+	fenced  bool // HeartbeatTask reports that a newer attempt owns the task
+	// replacedAt makes the intent at that step collide with a replacement's
+	// entry, as if this worker froze just after passing the journal guard.
+	replacedAt int
 }
 
 func (s *persistentJournalStore) ClaimTask(context.Context, string, string, time.Duration) (*model.Task, error) {
@@ -92,7 +96,10 @@ func (s *persistentJournalStore) ClaimTask(context.Context, string, string, time
 func (persistentJournalStore) TaskStatus(context.Context, string) (model.TaskStatus, error) {
 	return model.StatusRunning, nil
 }
-func (persistentJournalStore) HeartbeatTask(context.Context, string, string, int, time.Duration) error {
+func (s *persistentJournalStore) HeartbeatTask(context.Context, string, string, int, time.Duration) error {
+	if s.fenced {
+		return model.ErrFenced
+	}
 	return nil
 }
 func (s *persistentJournalStore) LoadJournal(context.Context, string) ([]journal.Entry, error) {
@@ -110,9 +117,14 @@ func (s *persistentJournalStore) LoadJournal(context.Context, string) ([]journal
 	return entries, nil
 }
 func (s *persistentJournalStore) AppendJournalIntent(_ context.Context, _ string, sequence int, kind model.Kind, hash string, request json.RawMessage) error {
+	if s.replacedAt > 0 && sequence == s.replacedAt {
+		s.fenced = true
+		return errors.New("duplicate key value violates unique constraint \"task_events_pkey\"")
+	}
 	s.entries[sequence] = journal.Entry{Seq: sequence, Kind: kind, RequestHash: hash, Request: request}
 	return nil
 }
+
 // AppendJournalResult rewrites the JSON the way Postgres JSONB does (here:
 // different spacing), so tests see what a replay sees rather than exec's bytes.
 func (s *persistentJournalStore) AppendJournalResult(_ context.Context, _ string, sequence int, result json.RawMessage) (json.RawMessage, error) {
@@ -536,4 +548,44 @@ func TestProcessorResumesAfterToolThenSpawnWithStoredResults(t *testing.T) {
 	processor.Handle(context.Background(), &fakeTaskDelivery{body: dispatch})
 	require.Equal(t, model.OutcomeCompleted, publisher.outcome.Kind, "resumed without a determinism error: %s", publisher.outcome.Error)
 	require.Equal(t, "final answer", publisher.outcome.Result)
+}
+
+// A worker that lost its task — frozen past its lease, then woken up — finds
+// out before its next journal write, and stops without calling the model or
+// reporting anything: the task belongs to the attempt that replaced it.
+func TestProcessorStopsQuietlyWhenANewerAttemptOwnsTheTask(t *testing.T) {
+	dispatch, err := json.Marshal(model.Dispatch{TaskID: "task-1"})
+	require.NoError(t, err)
+	store := journalStore()
+	store.fenced = true
+	modelClient := &sequenceModel{steps: []llm.Step{{Result: "should not be asked"}}}
+	publisher := new(fakePublisher)
+	delivery := &fakeTaskDelivery{body: dispatch}
+
+	toolProcessor(store, modelClient, new(fakeTools), publisher).Handle(context.Background(), delivery)
+
+	require.Zero(t, modelClient.calls, "no model call after losing the task")
+	require.Empty(t, publisher.outcomes, "nothing to report: the outcome belongs to the newer attempt")
+	require.Empty(t, store.entries, "the journal was not touched")
+	require.True(t, delivery.acked, "the stale dispatch is let go")
+}
+
+// The same loss of ownership can surface as a different error: a worker that
+// froze just after passing the journal guard wakes to find its replacement's
+// entry at that step. It must still stop quietly, not report a failure.
+func TestProcessorStopsQuietlyWhenItFindsItsReplacementsJournalEntry(t *testing.T) {
+	dispatch, err := json.Marshal(model.Dispatch{TaskID: "task-1"})
+	require.NoError(t, err)
+	store := journalStore()
+	store.replacedAt = 1 // the tool step
+	modelClient := &sequenceModel{steps: []llm.Step{{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "echo"}}}}}
+	tools := new(fakeTools)
+	publisher := new(fakePublisher)
+	delivery := &fakeTaskDelivery{body: dispatch}
+
+	toolProcessor(store, modelClient, tools, publisher).Handle(context.Background(), delivery)
+
+	require.Empty(t, tools.calls, "the tool did not run")
+	require.Empty(t, publisher.outcomes, "no failure reported for an attempt that was replaced")
+	require.True(t, delivery.acked)
 }

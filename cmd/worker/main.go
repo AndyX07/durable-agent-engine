@@ -61,7 +61,9 @@ func main() {
 	}()
 	// Without an API key the worker follows playbook prompts (the chaos harness)
 	// and answers anything else with a fixed reply.
-	var modelClient llm.Model = llm.PlaybookModel{}
+	// PLAYBOOK_WITNESS_URL is a chaos-harness hook: the playbook model reports
+	// each live model call there. It is unset everywhere else.
+	var modelClient llm.Model = llm.PlaybookModel{Witness: os.Getenv("PLAYBOOK_WITNESS_URL"), WorkerID: cfg.WorkerID}
 	if cfg.DeepSeekAPIKey != "" {
 		modelClient = llm.NewDeepSeek(cfg.DeepSeekAPIKey, cfg.DeepSeekBaseURL)
 		log.Printf("worker using DeepSeek model client")

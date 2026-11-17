@@ -110,6 +110,8 @@ type harness struct {
 	httpAddr  string
 	witness   *notifier.Server
 	witnessAt *httptest.Server
+	models    *modelWitness
+	redis     *redis.Client
 
 	mu        sync.Mutex
 	processes map[string]*process
@@ -132,22 +134,25 @@ func newHarness(t *testing.T) *harness {
 	require.NoError(t, err)
 	client := redis.NewClient(options)
 	require.NoError(t, client.FlushDB(ctx).Err())
-	require.NoError(t, client.Close())
+	h.redis = client
+	t.Cleanup(func() { _ = client.Close() })
 
 	h.witness = &notifier.Server{}
 	h.witnessAt = httptest.NewServer(h.witness.Handler())
 	t.Cleanup(h.witnessAt.Close)
+	h.models = newModelWitness(t)
 
 	h.httpAddr = freeAddress(t)
 	h.baseEnv = map[string]string{
-		"DATABASE_URL":     databaseURL,
-		"RABBITMQ_URL":     rabbitURL,
-		"REDIS_URL":        redisURL,
-		"WORKSPACE_ROOT":   t.TempDir(),
-		"NOTIFY_URL":       h.witnessAt.URL + "/notify",
-		"HTTP_ADDR":        h.httpAddr,
-		"DEEPSEEK_API_KEY": "", // the playbook model, never a real one
-		"WORKER_TIERS":     "flash,pro",
+		"DATABASE_URL":         databaseURL,
+		"RABBITMQ_URL":         rabbitURL,
+		"REDIS_URL":            redisURL,
+		"WORKSPACE_ROOT":       t.TempDir(),
+		"NOTIFY_URL":           h.witnessAt.URL + "/notify",
+		"PLAYBOOK_WITNESS_URL": h.models.url,
+		"HTTP_ADDR":            h.httpAddr,
+		"DEEPSEEK_API_KEY":     "", // the playbook model, never a real one
+		"WORKER_TIERS":         "flash,pro",
 	}
 	for key, value := range chaosTimings {
 		h.baseEnv[key] = value
@@ -272,7 +277,17 @@ func (h *harness) startCoordinator(crashAt string) *process {
 
 // startWorker starts a worker and waits for its first heartbeat.
 func (h *harness) startWorker(name, crashAt string) *process {
-	p := h.start(name, "worker", crashAt, map[string]string{"WORKER_ID": name})
+	return h.startWorkerWith(name, crashAt, nil)
+}
+
+// startWorkerWith starts a worker with extra settings, such as a stop point or
+// a smaller semaphore, and waits for its first heartbeat.
+func (h *harness) startWorkerWith(name, crashAt string, extra map[string]string) *process {
+	env := map[string]string{"WORKER_ID": name}
+	for key, value := range extra {
+		env[key] = value
+	}
+	p := h.start(name, "worker", crashAt, env)
 	h.eventually(15*time.Second, name+" to heartbeat", func() bool {
 		var alive bool
 		err := h.db.QueryRow(h.ctx, `SELECT EXISTS (SELECT 1 FROM workers WHERE id = $1 AND last_heartbeat > now() - interval '5 seconds')`, name).Scan(&alive)

@@ -102,8 +102,9 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 	crashpoint.Hit("worker.after_claim")
 	p.InFlight.Add(1)
 	defer p.InFlight.Add(-1)
-	agentCtx, abandon := context.WithCancel(ctx)
-	defer abandon()
+	// abandon is called with ErrFenced when this attempt is no longer the owner.
+	agentCtx, abandon := context.WithCancelCause(ctx)
+	defer abandon(nil)
 	hbCtx, stopHeartbeat := context.WithCancel(ctx)
 	defer stopHeartbeat()
 	go p.heartbeat(hbCtx, abandon, task)
@@ -125,8 +126,14 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 	}
 	journal, err := journal.Open(agentCtx, p.Store, task.ID)
 	if err != nil {
-		p.publishFailure(ctx, delivery, task, err, model.Usage{})
+		p.fail(ctx, agentCtx, delivery, task, err, model.Usage{})
 		return
+	}
+	// Before every journal write, confirm this attempt still owns the task (and
+	// extend its lease). A worker that was frozen past its lease finds out here,
+	// before it can touch the journal of the attempt that replaced it.
+	journal.Guard = func(ctx context.Context) error {
+		return p.Store.HeartbeatTask(ctx, task.ID, p.WorkerID, task.Attempt, p.Lease)
 	}
 	maxTurns := p.MaxTurns
 	if maxTurns < 1 {
@@ -148,6 +155,7 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 					return nil, err
 				}
 				defer release()
+				crashpoint.Hit("worker.after_permit") // holding a permit, model not yet called
 			}
 			step, err := p.Model.Step(agentCtx, task.ModelTier, task.RunID, messages, tools, func(chunk string) {
 				if p.Tokens == nil {
@@ -163,12 +171,12 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 			return json.Marshal(step)
 		})
 		if err != nil {
-			p.publishFailure(ctx, delivery, task, err, usage)
+			p.fail(ctx, agentCtx, delivery, task, err, usage)
 			return
 		}
 		var step llm.Step
 		if err := json.Unmarshal(raw, &step); err != nil {
-			p.publishFailure(ctx, delivery, task, fmt.Errorf("decode journaled model step: %w", err), usage)
+			p.fail(ctx, agentCtx, delivery, task, fmt.Errorf("decode journaled model step: %w", err), usage)
 			return
 		}
 		crashpoint.Hit("worker.after_model_call")
@@ -184,7 +192,7 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 				seq++
 				result, err := p.runTool(agentCtx, journal, callSeq, task, call)
 				if err != nil {
-					p.publishFailure(ctx, delivery, task, err, usage)
+					p.fail(ctx, agentCtx, delivery, task, err, usage)
 					return
 				}
 				messages = append(messages, llm.Message{Role: llm.RoleTool, ToolCallID: call.ID, Content: string(result)})
@@ -212,12 +220,12 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 			return
 		}
 		if err != nil {
-			p.publishFailure(ctx, delivery, task, err, usage)
+			p.fail(ctx, agentCtx, delivery, task, err, usage)
 			return
 		}
 		messages = append(messages, llm.Message{Role: llm.RoleUser, Content: "Child task results:\n" + string(children)})
 	}
-	p.publishFailure(ctx, delivery, task, fmt.Errorf("maximum turns (%d) exceeded", maxTurns), usage)
+	p.fail(ctx, agentCtx, delivery, task, fmt.Errorf("maximum turns (%d) exceeded", maxTurns), usage)
 }
 
 // runTool journals one tool call, with the ledger inside the journal step: the
@@ -247,6 +255,27 @@ type modelRequest struct {
 	Tools    []llm.ToolSpec `json:"tools"`
 }
 
+// fail reports a failed attempt — unless this attempt has been fenced. Then the
+// task belongs to a newer attempt, there is nothing to report, and the
+// delivery is a stale copy, so the worker just lets go.
+//
+// Losing the task can surface as many errors, not only ErrFenced: a worker
+// that froze between passing the journal guard and writing finds its
+// replacement's entry already there (a duplicate key). So before reporting
+// anything, ask directly whether this attempt still owns the task.
+func (p Processor) fail(ctx, agentCtx context.Context, delivery TaskDelivery, task *model.Task, err error, usage model.Usage) {
+	fenced := errors.Is(err, model.ErrFenced) || errors.Is(context.Cause(agentCtx), model.ErrFenced)
+	if !fenced {
+		fenced = errors.Is(p.Store.HeartbeatTask(ctx, task.ID, p.WorkerID, task.Attempt, p.Lease), model.ErrFenced)
+	}
+	if fenced {
+		p.logf("task %s attempt %d: replaced by a newer attempt, stopping", task.ID, task.Attempt)
+		_ = delivery.Ack(false)
+		return
+	}
+	p.publishFailure(ctx, delivery, task, err, usage)
+}
+
 func (p Processor) publishFailure(ctx context.Context, delivery TaskDelivery, task *model.Task, err error, usage model.Usage) {
 	p.logf("task %s: %v", task.ID, err)
 	p.publishOutcome(ctx, delivery, model.Outcome{
@@ -261,10 +290,11 @@ func (p Processor) publishOutcome(ctx context.Context, delivery TaskDelivery, ou
 		_ = delivery.Nack(false, true)
 		return
 	}
+	crashpoint.Hit("worker.before_ack") // outcome published, dispatch not yet acknowledged
 	_ = delivery.Ack(false)
 }
 
-func (p Processor) heartbeat(ctx context.Context, abandon context.CancelFunc, task *model.Task) {
+func (p Processor) heartbeat(ctx context.Context, abandon context.CancelCauseFunc, task *model.Task) {
 	ticker := time.NewTicker(p.HeartbeatInterval)
 	defer ticker.Stop()
 	for {
@@ -273,7 +303,7 @@ func (p Processor) heartbeat(ctx context.Context, abandon context.CancelFunc, ta
 			return
 		case <-ticker.C:
 			if err := p.Store.HeartbeatTask(ctx, task.ID, p.WorkerID, task.Attempt, p.Lease); errors.Is(err, model.ErrFenced) {
-				abandon()
+				abandon(model.ErrFenced)
 				return
 			} else if err != nil {
 				p.logf("heartbeat task %s: %v", task.ID, err)

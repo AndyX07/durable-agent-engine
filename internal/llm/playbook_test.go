@@ -3,6 +3,8 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -58,4 +60,24 @@ func TestPlaybookAnswersOrdinaryPromptsLikeTheScriptedModel(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "scripted response", step.Result)
 	require.Equal(t, []string{"scripted response"}, streamed)
+}
+
+func TestPlaybookReportsEveryCallToItsWitness(t *testing.T) {
+	var reports []PlaybookCallReport
+	witness := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var report PlaybookCallReport
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&report))
+		reports = append(reports, report)
+	}))
+	defer witness.Close()
+	playbook := Playbook{Turns: []PlaybookTurn{{Result: "done"}}}
+	model := PlaybookModel{Witness: witness.URL, WorkerID: "worker-1"}
+
+	_, err := model.Step(context.Background(), "pro", "run-1", []Message{{Role: RoleUser, Content: playbook.Prompt()}}, nil, nil)
+	require.NoError(t, err)
+	_, err = model.Step(context.Background(), "pro", "run-1", []Message{{Role: RoleUser, Content: "not a playbook"}}, nil, nil)
+	require.NoError(t, err)
+
+	require.Equal(t, []PlaybookCallReport{{RunID: "run-1", WorkerID: "worker-1", Key: PlaybookKey(playbook.Prompt()), Turn: 0}}, reports,
+		"only playbook calls are reported")
 }

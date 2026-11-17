@@ -10,6 +10,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/AndyX07/durable-agent-engine/internal/crashpoint"
 	"github.com/AndyX07/durable-agent-engine/internal/journal"
 	"github.com/AndyX07/durable-agent-engine/internal/llm"
 	"github.com/AndyX07/durable-agent-engine/internal/model"
@@ -96,6 +97,7 @@ func (r Runner) Run(ctx context.Context, task *model.Task, seq int, call llm.Too
 		}
 	}
 
+	crashpoint.Hit("ledger.after_claim") // the call is claimed but has not run
 	result, err := r.execute(ctx, tool, task, call.Arguments)
 	if err != nil {
 		// Normally the claim stays unresolved and a retry treats the effect as
