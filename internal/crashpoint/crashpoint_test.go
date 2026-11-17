@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -31,4 +32,16 @@ func TestHitExitsOnTheArmedHit(t *testing.T) {
 	var exit *exec.ExitError
 	require.ErrorAs(t, err, &exit)
 	require.Equal(t, ExitCode, exit.ExitCode())
+}
+
+func TestParseDelays(t *testing.T) {
+	require.Nil(t, parseDelays(""))
+	require.Equal(t, map[string]delay{"a": {hit: 1, duration: 6 * time.Second}, "b": {hit: 2, duration: time.Millisecond}},
+		parseDelays("a=6s, b#2=1ms"))
+	require.Panics(t, func() { parseDelays("a") })
+	require.Panics(t, func() { parseDelays("a=soon") })
+}
+
+func TestFaultIsOffUnlessSwitchedOn(t *testing.T) {
+	require.False(t, Fault("anything"))
 }

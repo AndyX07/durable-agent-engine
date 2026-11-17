@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AndyX07/durable-agent-engine/internal/crashpoint"
 	"github.com/AndyX07/durable-agent-engine/internal/model"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -376,6 +377,9 @@ func (s *Store) ApplyCompleted(ctx context.Context, outcome model.Outcome, estim
 		if err := enqueue(ctx, tx, *unblocked); err != nil {
 			return false, err
 		}
+		// The last child's completion and its parent's fan-in are one
+		// transaction: a crash here loses both together, never just the fan-in.
+		crashpoint.Hit("store.fanin_before_commit")
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return false, err

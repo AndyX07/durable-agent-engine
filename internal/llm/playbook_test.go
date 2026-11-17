@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -80,4 +81,20 @@ func TestPlaybookReportsEveryCallToItsWitness(t *testing.T) {
 
 	require.Equal(t, []PlaybookCallReport{{RunID: "run-1", WorkerID: "worker-1", Key: PlaybookKey(playbook.Prompt()), Turn: 0}}, reports,
 		"only playbook calls are reported")
+}
+
+func TestPlaybookSleepDelaysTheAnswerAndRespectsCancellation(t *testing.T) {
+	playbook := Playbook{Turns: []PlaybookTurn{{Sleep: "50ms", Result: "slow"}}}
+	messages := []Message{{Role: RoleUser, Content: playbook.Prompt()}}
+
+	started := time.Now()
+	step, err := PlaybookModel{}.Step(context.Background(), "pro", "run", messages, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, "slow", step.Result)
+	require.GreaterOrEqual(t, time.Since(started), 50*time.Millisecond)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err = PlaybookModel{}.Step(ctx, "pro", "run", messages, nil, nil)
+	require.ErrorIs(t, err, context.Canceled)
 }

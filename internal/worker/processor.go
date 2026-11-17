@@ -285,6 +285,7 @@ func (p Processor) publishFailure(ctx context.Context, delivery TaskDelivery, ta
 }
 
 func (p Processor) publishOutcome(ctx context.Context, delivery TaskDelivery, outcome model.Outcome) {
+	crashpoint.Hit("worker.before_publish") // a stalled broker would hold the worker here
 	if err := p.Publisher.PublishJSON(ctx, "results", outcome); err != nil {
 		p.logf("publish %s outcome for task %s: %v", outcome.Kind, outcome.TaskID, err)
 		_ = delivery.Nack(false, true)

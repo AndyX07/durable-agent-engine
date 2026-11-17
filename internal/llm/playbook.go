@@ -21,9 +21,12 @@ type Playbook struct {
 	Turns []PlaybookTurn `json:"turns"`
 }
 
-// PlaybookTurn is one model response. Fail makes the call return an error,
-// every time it is reached; otherwise Spawn, then Tools, then Result decide it.
+// PlaybookTurn is one model response. Sleep makes the model take that long
+// (a Go duration) before answering, as a slow call would. Fail makes the call
+// return an error, every time it is reached; otherwise Spawn, then Tools, then
+// Result decide it.
 type PlaybookTurn struct {
+	Sleep  string          `json:"sleep,omitempty"`
 	Tools  []PlaybookCall  `json:"tools,omitempty"`
 	Spawn  []PlaybookChild `json:"spawn,omitempty"`
 	Fail   string          `json:"fail,omitempty"`
@@ -96,6 +99,17 @@ func (m PlaybookModel) Step(ctx context.Context, _, runID string, messages []Mes
 	}
 
 	current := playbook.Turns[turn]
+	if current.Sleep != "" {
+		pause, err := time.ParseDuration(current.Sleep)
+		if err != nil {
+			return Step{}, fmt.Errorf("playbook turn %d: sleep: %w", turn, err)
+		}
+		select {
+		case <-ctx.Done():
+			return Step{}, ctx.Err()
+		case <-time.After(pause):
+		}
+	}
 	usage := Usage{PromptTokens: 10, CompletionTokens: 5}
 	switch {
 	case current.Fail != "":

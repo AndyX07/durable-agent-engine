@@ -5,6 +5,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/AndyX07/durable-agent-engine/internal/crashpoint"
 	"github.com/AndyX07/durable-agent-engine/internal/model"
 )
 
@@ -31,6 +32,7 @@ func (r OutboxRelay) Drain(ctx context.Context) {
 		return
 	}
 	for _, row := range rows {
+		crashpoint.Hit("relay.before_publish") // the row is committed, not yet published
 		if err := r.Publisher.PublishConfirmed(ctx, row.RoutingKey, row.Payload); err != nil {
 			if r.IsConnectionError != nil && r.IsConnectionError(err) {
 				r.logf("publish outbox: %v", err)
@@ -38,6 +40,14 @@ func (r OutboxRelay) Drain(ctx context.Context) {
 			}
 			r.logf("publish poison outbox row %d: %v", row.ID, err)
 			continue
+		}
+		crashpoint.Hit("relay.after_publish") // published, but the row is not deleted
+		if crashpoint.Fault("relay.duplicate_publish") {
+			// Chaos only: deliver every dispatch twice, as a relay that crashed
+			// between publishing and deleting would on its next pass.
+			if err := r.Publisher.PublishConfirmed(ctx, row.RoutingKey, row.Payload); err == nil {
+				r.logf("chaos: published outbox row %d a second time", row.ID)
+			}
 		}
 		if err := r.Store.DeleteOutbox(ctx, row.ID); err != nil {
 			r.logf("delete outbox row %d: %v", row.ID, err)

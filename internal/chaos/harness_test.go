@@ -112,6 +112,10 @@ type harness struct {
 	witnessAt *httptest.Server
 	models    *modelWitness
 	redis     *redis.Client
+	rabbitURL string
+	// stayDown names processes that are not restarted after a crash, for
+	// scenarios that need a component to stay gone.
+	stayDown map[string]bool
 
 	mu        sync.Mutex
 	processes map[string]*process
@@ -120,7 +124,7 @@ type harness struct {
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	ctx := context.Background()
-	h := &harness{t: t, ctx: ctx, bin: buildBinaries(t), processes: map[string]*process{}}
+	h := &harness{t: t, ctx: ctx, bin: buildBinaries(t), processes: map[string]*process{}, stayDown: map[string]bool{}}
 
 	databaseURL := freshDatabase(t, requireEnv(t, "CHAOS_POSTGRES_URL"))
 	db, err := pgxpool.New(ctx, databaseURL)
@@ -129,6 +133,7 @@ func newHarness(t *testing.T) *harness {
 	h.db = db
 
 	rabbitURL := freshVhost(t, requireEnv(t, "CHAOS_RABBITMQ_URL"), requireEnv(t, "CHAOS_RABBITMQ_API"))
+	h.rabbitURL = rabbitURL
 	redisURL := requireEnv(t, "CHAOS_REDIS_URL")
 	options, err := redis.ParseURL(redisURL)
 	require.NoError(t, err)
@@ -232,10 +237,11 @@ func freeAddress(t *testing.T) string {
 // process that crashes is started again — without its crash point, which has
 // done its job.
 type process struct {
-	name    string
-	binary  string
-	env     map[string]string
-	crashAt string
+	name     string
+	binary   string
+	env      map[string]string
+	crashAt  string
+	stayDown bool
 
 	mu      sync.Mutex
 	cmd     *exec.Cmd
@@ -253,7 +259,7 @@ func (h *harness) start(name, binary, crashAt string, extra map[string]string) *
 	for key, value := range extra {
 		env[key] = value
 	}
-	p := &process{name: name, binary: filepath.Join(h.bin, binary), env: env, crashAt: crashAt}
+	p := &process{name: name, binary: filepath.Join(h.bin, binary), env: env, crashAt: crashAt, stayDown: h.stayDown[name]}
 	h.mu.Lock()
 	h.processes[name] = p
 	h.mu.Unlock()
@@ -263,7 +269,13 @@ func (h *harness) start(name, binary, crashAt string, extra map[string]string) *
 
 // startCoordinator starts the coordinator and waits until it serves HTTP.
 func (h *harness) startCoordinator(crashAt string) *process {
-	p := h.start("coordinator", "coordinator", crashAt, nil)
+	return h.startCoordinatorWith(crashAt, nil)
+}
+
+// startCoordinatorWith starts the coordinator with extra settings, such as a
+// fault switch, and waits until it serves HTTP.
+func (h *harness) startCoordinatorWith(crashAt string, extra map[string]string) *process {
+	p := h.start("coordinator", "coordinator", crashAt, extra)
 	h.eventually(15*time.Second, "coordinator to serve HTTP", func() bool {
 		response, err := http.Get("http://" + h.httpAddr + "/cluster")
 		if err != nil {
@@ -337,7 +349,11 @@ func (p *process) supervise(t *testing.T, cmd *exec.Cmd, exited chan struct{}) {
 	p.mu.Lock()
 	p.crashes++
 	p.crashAt = "" // restarted processes run clean
+	stayDown := p.stayDown
 	p.mu.Unlock()
+	if stayDown {
+		return
+	}
 	time.Sleep(200 * time.Millisecond)
 	p.launch(t)
 }
