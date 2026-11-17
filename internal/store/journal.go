@@ -3,10 +3,12 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/AndyX07/durable-agent-engine/internal/journal"
 	"github.com/AndyX07/durable-agent-engine/internal/model"
+	"github.com/jackc/pgx/v5"
 )
 
 func (s *Store) LoadJournal(ctx context.Context, taskID string) ([]journal.Entry, error) {
@@ -35,16 +37,17 @@ func (s *Store) AppendJournalIntent(ctx context.Context, taskID string, seq int,
 	return err
 }
 
-func (s *Store) AppendJournalResult(ctx context.Context, taskID string, seq int, result json.RawMessage) error {
-	command, err := s.pool.Exec(ctx, `
-		UPDATE task_events SET result = $3 WHERE task_id = $1 AND seq = $2 AND result IS NULL`, taskID, seq, result)
-	if err != nil {
-		return err
+// AppendJournalResult returns the result as JSONB stored it, which is what
+// every later replay will read.
+func (s *Store) AppendJournalResult(ctx context.Context, taskID string, seq int, result json.RawMessage) (json.RawMessage, error) {
+	var stored json.RawMessage
+	err := s.pool.QueryRow(ctx, `
+		UPDATE task_events SET result = $3 WHERE task_id = $1 AND seq = $2 AND result IS NULL
+		RETURNING result`, taskID, seq, result).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("journal result missing for task %s step %d", taskID, seq)
 	}
-	if command.RowsAffected() != 1 {
-		return fmt.Errorf("journal result missing for task %s step %d", taskID, seq)
-	}
-	return nil
+	return stored, err
 }
 
 func (s *Store) TruncateJournalFrom(ctx context.Context, taskID string, seq int) error {

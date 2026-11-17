@@ -22,7 +22,10 @@ type Entry struct {
 type Store interface {
 	LoadJournal(context.Context, string) ([]Entry, error)
 	AppendJournalIntent(context.Context, string, int, model.Kind, string, json.RawMessage) error
-	AppendJournalResult(context.Context, string, int, json.RawMessage) error
+	// AppendJournalResult records a step's result and returns it as stored.
+	// Storage may rewrite JSON (Postgres JSONB reorders keys and adds spaces),
+	// and a replay reads the stored form, so the first run must use it too.
+	AppendJournalResult(context.Context, string, int, json.RawMessage) (json.RawMessage, error)
 	TruncateJournalFrom(context.Context, string, int) error
 }
 
@@ -84,13 +87,18 @@ func (j *Journal) Step(ctx context.Context, seq int, kind model.Kind, request an
 	if err != nil {
 		return nil, false, err
 	}
-	if err := j.store.AppendJournalResult(ctx, j.taskID, seq, result); err != nil {
+	// Return what was stored, not what exec produced. A replay can only ever
+	// see the stored form; if the first run used different bytes, everything
+	// built from this result would differ on replay and fail the determinism
+	// check.
+	stored, err := j.store.AppendJournalResult(ctx, j.taskID, seq, result)
+	if err != nil {
 		return nil, false, err
 	}
 	entry := j.entries[seq]
-	entry.Result = append(json.RawMessage(nil), result...)
+	entry.Result = append(json.RawMessage(nil), stored...)
 	j.entries[seq] = entry
-	return result, false, nil
+	return append(json.RawMessage(nil), stored...), false, nil
 }
 
 func Hash(canonical []byte) string {

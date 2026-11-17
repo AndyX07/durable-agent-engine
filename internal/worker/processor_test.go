@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,8 +37,8 @@ func (fakeTaskStore) LoadJournal(context.Context, string) ([]journal.Entry, erro
 func (fakeTaskStore) AppendJournalIntent(context.Context, string, int, model.Kind, string, json.RawMessage) error {
 	return nil
 }
-func (fakeTaskStore) AppendJournalResult(context.Context, string, int, json.RawMessage) error {
-	return nil
+func (fakeTaskStore) AppendJournalResult(_ context.Context, _ string, _ int, result json.RawMessage) (json.RawMessage, error) {
+	return result, nil
 }
 func (fakeTaskStore) TruncateJournalFrom(context.Context, string, int) error { return nil }
 
@@ -112,11 +113,17 @@ func (s *persistentJournalStore) AppendJournalIntent(_ context.Context, _ string
 	s.entries[sequence] = journal.Entry{Seq: sequence, Kind: kind, RequestHash: hash, Request: request}
 	return nil
 }
-func (s *persistentJournalStore) AppendJournalResult(_ context.Context, _ string, sequence int, result json.RawMessage) error {
+// AppendJournalResult rewrites the JSON the way Postgres JSONB does (here:
+// different spacing), so tests see what a replay sees rather than exec's bytes.
+func (s *persistentJournalStore) AppendJournalResult(_ context.Context, _ string, sequence int, result json.RawMessage) (json.RawMessage, error) {
+	var stored bytes.Buffer
+	if err := json.Indent(&stored, result, "", " "); err != nil {
+		return nil, err
+	}
 	entry := s.entries[sequence]
-	entry.Result = append(json.RawMessage(nil), result...)
+	entry.Result = append(json.RawMessage(nil), stored.Bytes()...)
 	s.entries[sequence] = entry
-	return nil
+	return append(json.RawMessage(nil), stored.Bytes()...), nil
 }
 func (s *persistentJournalStore) TruncateJournalFrom(_ context.Context, _ string, sequence int) error {
 	for index := range s.entries {
@@ -439,7 +446,7 @@ func TestProcessorReplaysCompletedToolStepWithoutRunningItAgain(t *testing.T) {
 	require.Equal(t, model.OutcomeCompleted, publisher.outcome.Kind)
 	require.Len(t, tools.calls, 1, "the recorded tool result was replayed, not executed again")
 	require.Equal(t, 2, modelClient.calls, "the first model call was replayed, not generated again")
-	require.Equal(t, `{"echo":"{\"text\":\"hi\"}"}`, modelClient.messages[1][3].Content)
+	require.JSONEq(t, `{"echo":"{\"text\":\"hi\"}"}`, modelClient.messages[1][3].Content)
 }
 
 func TestProcessorJournalsEachToolCallInATurnInOrder(t *testing.T) {
@@ -503,4 +510,30 @@ func TestProcessorDoesNotCompleteOnToolCallWithoutTools(t *testing.T) {
 
 	require.Equal(t, model.OutcomeFailed, publisher.outcome.Kind, "previously this silently completed with an empty result")
 	require.Contains(t, publisher.outcome.Error, "no tools are configured")
+}
+
+// Found by the chaos harness: a task that runs a tool, spawns, and resumes
+// after fan-in rebuilds its conversation from the journal. If the first run
+// put the tool's raw output in the conversation but the replay reads the
+// stored (rewritten) form, the next model request no longer matches its
+// journal entry and the task fails with a false determinism error.
+func TestProcessorResumesAfterToolThenSpawnWithStoredResults(t *testing.T) {
+	dispatch, err := json.Marshal(model.Dispatch{TaskID: "task-1"})
+	require.NoError(t, err)
+	store := journalStore()
+	modelClient := &sequenceModel{steps: []llm.Step{
+		{ToolCalls: []llm.ToolCall{{ID: "call_1", Name: "echo", Arguments: `{"text":"plan"}`}}},
+		{Children: []llm.ChildSpec{{Prompt: "research", ModelTier: "flash"}}},
+		{Result: "final answer"},
+	}}
+	publisher := new(fakePublisher)
+	processor := toolProcessor(store, modelClient, new(fakeTools), publisher)
+
+	processor.Handle(context.Background(), &fakeTaskDelivery{body: dispatch})
+	require.Equal(t, model.OutcomeSpawned, publisher.outcome.Kind)
+	store.entries[3] = journal.Entry{Seq: 3, Kind: model.KindSpawn, RequestHash: store.entries[3].RequestHash, Request: store.entries[3].Request, Result: json.RawMessage(`[{"prompt":"research","result":"notes","failed":false}]`)}
+
+	processor.Handle(context.Background(), &fakeTaskDelivery{body: dispatch})
+	require.Equal(t, model.OutcomeCompleted, publisher.outcome.Kind, "resumed without a determinism error: %s", publisher.outcome.Error)
+	require.Equal(t, "final answer", publisher.outcome.Result)
 }

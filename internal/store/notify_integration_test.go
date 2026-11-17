@@ -94,7 +94,7 @@ func TestNotifyThatNeverReachedTheNotifierIsRetried(t *testing.T) {
 	defer server.Close()
 	result, err := f.step(f.notifyRunner(t, server.URL+"/notify", "worker-b"))
 	require.NoError(t, err)
-	require.Contains(t, string(result), `"delivered":true`)
+	require.JSONEq(t, `{"id":1,"delivered":true}`, string(result))
 	count, err := deliveryCount(server)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)

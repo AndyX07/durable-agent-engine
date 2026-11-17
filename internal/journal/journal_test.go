@@ -13,6 +13,8 @@ import (
 type fakeStore struct {
 	entries    []Entry
 	truncation []int
+	// rewrite, when set, changes results on the way in, as JSONB does.
+	rewrite func(json.RawMessage) json.RawMessage
 }
 
 func (s *fakeStore) LoadJournal(context.Context, string) ([]Entry, error) {
@@ -22,13 +24,17 @@ func (s *fakeStore) AppendJournalIntent(_ context.Context, _ string, seq int, ki
 	s.entries = append(s.entries, Entry{Seq: seq, Kind: kind, RequestHash: hash, Request: request})
 	return nil
 }
-func (s *fakeStore) AppendJournalResult(_ context.Context, _ string, seq int, result json.RawMessage) error {
+func (s *fakeStore) AppendJournalResult(_ context.Context, _ string, seq int, result json.RawMessage) (json.RawMessage, error) {
+	stored := append(json.RawMessage(nil), result...)
+	if s.rewrite != nil {
+		stored = s.rewrite(stored)
+	}
 	for index := range s.entries {
 		if s.entries[index].Seq == seq {
-			s.entries[index].Result = append(json.RawMessage(nil), result...)
+			s.entries[index].Result = stored
 		}
 	}
-	return nil
+	return append(json.RawMessage(nil), stored...), nil
 }
 func (s *fakeStore) TruncateJournalFrom(_ context.Context, _ string, seq int) error {
 	s.truncation = append(s.truncation, seq)
@@ -155,4 +161,25 @@ func TestReplayOfFiveStepsDoesNotExecute(t *testing.T) {
 		require.True(t, replayed)
 	}
 	require.Zero(t, executions)
+}
+
+func TestStepReturnsTheStoredFormOnFirstRunAndReplay(t *testing.T) {
+	store := &fakeStore{rewrite: func(result json.RawMessage) json.RawMessage {
+		return json.RawMessage(`{"b": 2, "a": 1}`) // what JSONB might hand back
+	}}
+	ctx := context.Background()
+	first, err := Open(ctx, store, "task")
+	require.NoError(t, err)
+	live, replayed, err := first.Step(ctx, 0, model.KindToolCall, "request", func() (json.RawMessage, error) {
+		return json.RawMessage(`{"a":1,"b":2}`), nil
+	})
+	require.NoError(t, err)
+	require.False(t, replayed)
+
+	second, err := Open(ctx, store, "task")
+	require.NoError(t, err)
+	again, replayed, err := second.Step(ctx, 0, model.KindToolCall, "request", nil)
+	require.NoError(t, err)
+	require.True(t, replayed)
+	require.Equal(t, string(again), string(live), "first run and replay see the same bytes")
 }

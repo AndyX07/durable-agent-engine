@@ -40,7 +40,8 @@ func TestJournalStoreRoundTripAndTruncation(t *testing.T) {
 	request, err := journal.CanonicalBytes(map[string]any{"prompt": "hello"})
 	require.NoError(t, err)
 	require.NoError(t, db.AppendJournalIntent(ctx, taskID, 0, model.KindModelCall, journal.Hash(request), request))
-	require.NoError(t, db.AppendJournalResult(ctx, taskID, 0, json.RawMessage(`{"result":"cached"}`)))
+	_, err = db.AppendJournalResult(ctx, taskID, 0, json.RawMessage(`{"result":"cached"}`))
+	require.NoError(t, err)
 	require.NoError(t, db.AppendJournalIntent(ctx, taskID, 1, model.KindSpawn, journal.Hash([]byte(`[]`)), json.RawMessage(`[]`)))
 
 	entries, err := db.LoadJournal(ctx, taskID)
