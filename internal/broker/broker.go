@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"sync"
+	"time"
 
 	"github.com/rabbitmq/amqp091-go"
 )
@@ -17,11 +19,32 @@ const (
 	ResultsDead    = "results.dead"
 )
 
+// ErrConfirmLost means the connection dropped after a publish was sent but
+// before the broker confirmed it, so whether it arrived is unknown. Callers
+// that publish again may deliver it twice; every consumer tolerates that.
+var ErrConfirmLost = errors.New("connection lost before the broker confirmed the publish")
+
+// Client is a RabbitMQ connection that heals itself. amqp091 never
+// reconnects: when a connection drops, every channel on it is dead for good.
+// Client dials again with backoff, re-declares the topology, and resumes the
+// consumers it handed out, so callers see a pause instead of a permanent
+// failure. Publishing waits for the connection to come back.
 type Client struct {
+	url  string
+	done chan struct{}
+
+	mu        sync.Mutex
+	session   *session
+	ready     chan struct{} // closed while connected; replaced when the connection drops
+	closed    bool
+	publishMu sync.Mutex // one publish at a time, so each confirmation is ours
+}
+
+type session struct {
 	conn      *amqp091.Connection
 	publisher *amqp091.Channel
 	confirms  <-chan amqp091.Confirmation
-	mu        sync.Mutex
+	lost      chan *amqp091.Error // the connection, or the publishing channel, closed
 }
 
 // Delivery adapts an AMQP delivery to the small acknowledgement interface used
@@ -30,9 +53,26 @@ type Delivery struct{ amqp091.Delivery }
 
 func (d Delivery) Body() []byte { return d.Delivery.Body }
 
+// Open connects, failing fast if the broker is unreachable at startup; after
+// that, the client reconnects on its own.
 func Open(url string) (*Client, error) {
+	session, err := dial(url)
+	if err != nil {
+		return nil, err
+	}
+	client := &Client{url: url, done: make(chan struct{}), session: session, ready: make(chan struct{})}
+	close(client.ready)
+	go client.maintain()
+	return client, nil
+}
+
+func dial(url string) (*session, error) {
 	conn, err := amqp091.Dial(url)
 	if err != nil {
+		return nil, err
+	}
+	if err := declareTopology(conn); err != nil {
+		conn.Close()
 		return nil, err
 	}
 	publisher, err := conn.Channel()
@@ -41,33 +81,128 @@ func Open(url string) (*Client, error) {
 		return nil, err
 	}
 	if err := publisher.Confirm(false); err != nil {
-		publisher.Close()
 		conn.Close()
 		return nil, err
 	}
-	client := &Client{conn: conn, publisher: publisher, confirms: publisher.NotifyPublish(make(chan amqp091.Confirmation, 1))}
-	if err := client.DeclareTopology(); err != nil {
-		client.Close()
-		return nil, err
+	lost := make(chan *amqp091.Error, 2)
+	conn.NotifyClose(forward(lost))
+	publisher.NotifyClose(forward(lost))
+	return &session{
+		conn: conn, publisher: publisher, lost: lost,
+		confirms: publisher.NotifyPublish(make(chan amqp091.Confirmation, 1)),
+	}, nil
+}
+
+// forward relays one close notification into lost without blocking.
+func forward(lost chan *amqp091.Error) chan *amqp091.Error {
+	notify := make(chan *amqp091.Error, 1)
+	go func() {
+		err, ok := <-notify
+		if !ok {
+			err = nil
+		}
+		select {
+		case lost <- err:
+		default:
+		}
+	}()
+	return notify
+}
+
+// maintain waits for the session to break, then dials until it gets a new one.
+func (c *Client) maintain() {
+	for {
+		c.mu.Lock()
+		current := c.session
+		c.mu.Unlock()
+		var cause *amqp091.Error
+		select {
+		case <-c.done:
+			return
+		case cause = <-current.lost:
+		}
+		_ = current.conn.Close() // a dead publishing channel takes the connection with it
+
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return
+		}
+		c.ready = make(chan struct{})
+		c.mu.Unlock()
+		log.Printf("broker: connection lost (%v); reconnecting", cause)
+
+		for backoff := 100 * time.Millisecond; ; backoff = min(2*backoff, 2*time.Second) {
+			next, err := dial(c.url)
+			if err == nil {
+				c.mu.Lock()
+				c.session = next
+				close(c.ready)
+				c.mu.Unlock()
+				log.Printf("broker: reconnected")
+				break
+			}
+			select {
+			case <-c.done:
+				return
+			case <-time.After(backoff):
+			}
+		}
 	}
-	return client, nil
+}
+
+// current waits until the client is connected and returns its session. A
+// caller that just found a session dead passes it as stale: for an instant
+// after a drop the client has not noticed yet, and must not hand it back.
+func (c *Client) current(ctx context.Context, stale *session) (*session, error) {
+	for {
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return nil, amqp091.ErrClosed
+		}
+		ready, session := c.ready, c.session
+		c.mu.Unlock()
+		select {
+		case <-ready:
+			if session != stale {
+				return session, nil
+			}
+		default:
+		}
+		select {
+		case <-ready:
+			if session == stale {
+				// maintain has not swapped the session out yet; look again shortly.
+				select {
+				case <-time.After(20 * time.Millisecond):
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-c.done:
+			return nil, amqp091.ErrClosed
+		}
+	}
 }
 
 func (c *Client) Close() error {
-	var err error
-	if c.publisher != nil {
-		err = c.publisher.Close()
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
 	}
-	if c.conn != nil {
-		if closeErr := c.conn.Close(); err == nil {
-			err = closeErr
-		}
-	}
-	return err
+	c.closed = true
+	close(c.done)
+	session := c.session
+	c.mu.Unlock()
+	return session.conn.Close()
 }
 
-func (c *Client) DeclareTopology() error {
-	channel, err := c.conn.Channel()
+func declareTopology(conn *amqp091.Connection) error {
+	channel, err := conn.Channel()
 	if err != nil {
 		return err
 	}
@@ -102,18 +237,36 @@ func (c *Client) DeclareTopology() error {
 	return nil
 }
 
+// PublishConfirmed publishes and waits for the broker's confirmation. If the
+// broker is unreachable it waits for the connection to return, for as long
+// as ctx allows.
 func (c *Client) PublishConfirmed(ctx context.Context, routingKey string, payload []byte) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err := c.publisher.PublishWithContext(ctx, Exchange, routingKey, false, false, amqp091.Publishing{
-		ContentType:  "application/json",
-		DeliveryMode: amqp091.Persistent,
-		Body:         payload,
-	}); err != nil {
-		return err
+	c.publishMu.Lock()
+	defer c.publishMu.Unlock()
+	var session *session
+	for {
+		var err error
+		if session, err = c.current(ctx, session); err != nil {
+			return err
+		}
+		err = session.publisher.PublishWithContext(ctx, Exchange, routingKey, false, false, amqp091.Publishing{
+			ContentType:  "application/json",
+			DeliveryMode: amqp091.Persistent,
+			Body:         payload,
+		})
+		if errors.Is(err, amqp091.ErrClosed) {
+			continue // the channel was already dead, so nothing was sent: wait for the next one
+		}
+		if err != nil {
+			return err
+		}
+		break
 	}
 	select {
-	case confirmation := <-c.confirms:
+	case confirmation, ok := <-session.confirms:
+		if !ok {
+			return ErrConfirmLost
+		}
 		if !confirmation.Ack {
 			return errors.New("broker rejected publish")
 		}
@@ -131,8 +284,54 @@ func (c *Client) PublishJSON(ctx context.Context, routingKey string, value any) 
 	return c.PublishConfirmed(ctx, routingKey, payload)
 }
 
+// Consume returns a stream of deliveries from queue that survives reconnects:
+// when the connection drops, the client subscribes again once it is back. A
+// delivery taken before the drop can no longer be acknowledged; the broker
+// redelivers it, and consumers already treat repeats as duplicates. The
+// stream closes only when the client does.
 func (c *Client) Consume(queue string) (<-chan amqp091.Delivery, error) {
-	channel, err := c.conn.Channel()
+	session, err := c.current(context.Background(), nil)
+	if err != nil {
+		return nil, err
+	}
+	deliveries, err := subscribe(session, queue)
+	if err != nil {
+		return nil, err // a missing queue at startup is a real error
+	}
+	out := make(chan amqp091.Delivery)
+	go func() {
+		defer close(out)
+		for {
+			for delivery := range deliveries {
+				select {
+				case out <- delivery:
+				case <-c.done:
+					return
+				}
+			}
+			// The channel closed: resubscribe on the next session.
+			for {
+				next, err := c.current(context.Background(), session)
+				if err != nil {
+					return // the client was closed
+				}
+				session = next
+				if deliveries, err = subscribe(session, queue); err == nil {
+					break
+				}
+				select {
+				case <-c.done:
+					return
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+		}
+	}()
+	return out, nil
+}
+
+func subscribe(session *session, queue string) (<-chan amqp091.Delivery, error) {
+	channel, err := session.conn.Channel()
 	if err != nil {
 		return nil, err
 	}
@@ -150,5 +349,6 @@ func (c *Client) Consume(queue string) (<-chan amqp091.Delivery, error) {
 
 func IsConnectionError(err error) bool {
 	var amqpErr *amqp091.Error
-	return errors.Is(err, amqp091.ErrClosed) || errors.As(err, &amqpErr) || errors.Is(err, context.DeadlineExceeded)
+	return errors.Is(err, amqp091.ErrClosed) || errors.Is(err, ErrConfirmLost) ||
+		errors.As(err, &amqpErr) || errors.Is(err, context.DeadlineExceeded)
 }

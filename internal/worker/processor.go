@@ -284,12 +284,32 @@ func (p Processor) publishFailure(ctx context.Context, delivery TaskDelivery, ta
 	})
 }
 
+// publishPatience bounds how long a worker keeps retrying an outcome it could
+// not publish. Its heartbeat holds the lease meanwhile; after this long it
+// lets the lease lapse and the task is retried elsewhere, from the journal.
+const publishPatience = 2 * time.Minute
+
+// publishOutcome retries until the outcome is published. Publishing twice is
+// safe — the coordinator applies an attempt's outcome at most once — while
+// giving up would throw away finished work.
 func (p Processor) publishOutcome(ctx context.Context, delivery TaskDelivery, outcome model.Outcome) {
 	crashpoint.Hit("worker.before_publish") // a stalled broker would hold the worker here
-	if err := p.Publisher.PublishJSON(ctx, "results", outcome); err != nil {
-		p.logf("publish %s outcome for task %s: %v", outcome.Kind, outcome.TaskID, err)
-		_ = delivery.Nack(false, true)
-		return
+	deadline := time.Now().Add(publishPatience)
+	for backoff := 100 * time.Millisecond; ; backoff = min(2*backoff, 2*time.Second) {
+		err := p.Publisher.PublishJSON(ctx, "results", outcome)
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			p.logf("publish %s outcome for task %s: giving up: %v", outcome.Kind, outcome.TaskID, err)
+			_ = delivery.Nack(false, true)
+			return
+		}
+		p.logf("publish %s outcome for task %s: %v; retrying", outcome.Kind, outcome.TaskID, err)
+		select {
+		case <-ctx.Done():
+		case <-time.After(backoff):
+		}
 	}
 	crashpoint.Hit("worker.before_ack") // outcome published, dispatch not yet acknowledged
 	_ = delivery.Ack(false)

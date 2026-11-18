@@ -45,9 +45,14 @@ func (fakeTaskStore) TruncateJournalFrom(context.Context, string, int) error { r
 type fakePublisher struct {
 	outcome  model.Outcome
 	outcomes []model.Outcome
+	failures int // fail this many publishes first, as a broker outage would
 }
 
 func (p *fakePublisher) PublishJSON(_ context.Context, key string, value any) error {
+	if p.failures > 0 {
+		p.failures--
+		return errors.New("channel/connection is not open")
+	}
 	if key == "results" {
 		p.outcome = value.(model.Outcome)
 		p.outcomes = append(p.outcomes, p.outcome)
@@ -588,4 +593,22 @@ func TestProcessorStopsQuietlyWhenItFindsItsReplacementsJournalEntry(t *testing.
 	require.Empty(t, tools.calls, "the tool did not run")
 	require.Empty(t, publisher.outcomes, "no failure reported for an attempt that was replaced")
 	require.True(t, delivery.acked)
+}
+
+// While the broker is unreachable the finished outcome is not thrown away:
+// the worker keeps trying until it gets through, then acknowledges.
+func TestProcessorRetriesPublishingAnOutcomeUntilTheBrokerIsBack(t *testing.T) {
+	dispatch, err := json.Marshal(model.Dispatch{TaskID: "task-1"})
+	require.NoError(t, err)
+	publisher := &fakePublisher{failures: 2}
+	delivery := &fakeTaskDelivery{body: dispatch}
+	modelClient := &sequenceModel{steps: []llm.Step{{Result: "answer"}}}
+
+	toolProcessor(journalStore(), modelClient, nil, publisher).Handle(context.Background(), delivery)
+
+	require.Len(t, publisher.outcomes, 1, "published once it could be")
+	require.Equal(t, "answer", publisher.outcome.Result)
+	require.True(t, delivery.acked)
+	require.False(t, delivery.nacked)
+	require.Equal(t, 1, modelClient.calls, "the work was not redone")
 }
