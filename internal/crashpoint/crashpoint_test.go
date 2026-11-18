@@ -45,3 +45,11 @@ func TestParseDelays(t *testing.T) {
 func TestFaultIsOffUnlessSwitchedOn(t *testing.T) {
 	require.False(t, Fault("anything"))
 }
+
+func TestParseChances(t *testing.T) {
+	require.Nil(t, parseChances(""))
+	require.Equal(t, map[string]float64{"a": 0.3, "b": 1}, parseChances("a=0.3, b=1"))
+	require.Panics(t, func() { parseChances("a=0") })
+	require.Panics(t, func() { parseChances("a=1.5") })
+	require.Panics(t, func() { parseChances("a") })
+}

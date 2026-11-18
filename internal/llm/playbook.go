@@ -22,11 +22,13 @@ type Playbook struct {
 }
 
 // PlaybookTurn is one model response. Sleep makes the model take that long
-// (a Go duration) before answering, as a slow call would. Fail makes the call
+// (a Go duration) before answering, as a slow call would, streaming Stream
+// token chunks along the way if set. Fail makes the call
 // return an error, every time it is reached; otherwise Spawn, then Tools, then
 // Result decide it.
 type PlaybookTurn struct {
 	Sleep  string          `json:"sleep,omitempty"`
+	Stream int             `json:"stream,omitempty"`
 	Tools  []PlaybookCall  `json:"tools,omitempty"`
 	Spawn  []PlaybookChild `json:"spawn,omitempty"`
 	Fail   string          `json:"fail,omitempty"`
@@ -104,10 +106,18 @@ func (m PlaybookModel) Step(ctx context.Context, _, runID string, messages []Mes
 		if err != nil {
 			return Step{}, fmt.Errorf("playbook turn %d: sleep: %w", turn, err)
 		}
-		select {
-		case <-ctx.Done():
-			return Step{}, ctx.Err()
-		case <-time.After(pause):
+		// Stream spreads that many token chunks evenly over the sleep, as a
+		// model writing a long answer would; otherwise the time just passes.
+		chunks := max(current.Stream, 1)
+		for i := range chunks {
+			select {
+			case <-ctx.Done():
+				return Step{}, ctx.Err()
+			case <-time.After(pause / time.Duration(chunks)):
+			}
+			if current.Stream > 0 && onToken != nil {
+				onToken(fmt.Sprintf("chunk %d ", i))
+			}
 		}
 	}
 	usage := Usage{PromptTokens: 10, CompletionTokens: 5}

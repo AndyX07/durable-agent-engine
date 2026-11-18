@@ -113,6 +113,10 @@ type harness struct {
 	models    *modelWitness
 	redis     *redis.Client
 	rabbitURL string
+	// The processes reach RabbitMQ and Redis through these, so a scenario can
+	// cut them off; the harness itself connects directly.
+	rabbitProxy *faultProxy
+	redisProxy  *faultProxy
 	// stayDown names processes that are not restarted after a crash, for
 	// scenarios that need a component to stay gone.
 	stayDown map[string]bool
@@ -135,6 +139,8 @@ func newHarness(t *testing.T) *harness {
 	rabbitURL := freshVhost(t, requireEnv(t, "CHAOS_RABBITMQ_URL"), requireEnv(t, "CHAOS_RABBITMQ_API"))
 	h.rabbitURL = rabbitURL
 	redisURL := requireEnv(t, "CHAOS_REDIS_URL")
+	h.rabbitProxy = newFaultProxy(t, hostOf(t, rabbitURL))
+	h.redisProxy = newFaultProxy(t, hostOf(t, redisURL))
 	options, err := redis.ParseURL(redisURL)
 	require.NoError(t, err)
 	client := redis.NewClient(options)
@@ -150,8 +156,8 @@ func newHarness(t *testing.T) *harness {
 	h.httpAddr = freeAddress(t)
 	h.baseEnv = map[string]string{
 		"DATABASE_URL":         databaseURL,
-		"RABBITMQ_URL":         rabbitURL,
-		"REDIS_URL":            redisURL,
+		"RABBITMQ_URL":         h.rabbitProxy.via(t, rabbitURL),
+		"REDIS_URL":            h.redisProxy.via(t, redisURL),
 		"WORKSPACE_ROOT":       t.TempDir(),
 		"NOTIFY_URL":           h.witnessAt.URL + "/notify",
 		"PLAYBOOK_WITNESS_URL": h.models.url,

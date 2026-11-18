@@ -98,3 +98,15 @@ func TestPlaybookSleepDelaysTheAnswerAndRespectsCancellation(t *testing.T) {
 	_, err = PlaybookModel{}.Step(ctx, "pro", "run", messages, nil, nil)
 	require.ErrorIs(t, err, context.Canceled)
 }
+
+func TestPlaybookStreamsChunksAcrossTheSleep(t *testing.T) {
+	playbook := Playbook{Turns: []PlaybookTurn{{Sleep: "60ms", Stream: 3, Result: "done"}}}
+	var chunks []time.Duration
+	started := time.Now()
+	step, err := PlaybookModel{}.Step(context.Background(), "pro", "run", []Message{{Role: RoleUser, Content: playbook.Prompt()}}, nil,
+		func(string) { chunks = append(chunks, time.Since(started)) })
+	require.NoError(t, err)
+	require.Equal(t, "done", step.Result)
+	require.Len(t, chunks, 4, "three chunks while thinking, then the answer")
+	require.Less(t, chunks[0], chunks[2], "the chunks arrive over time, not all at once")
+}

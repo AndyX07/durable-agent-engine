@@ -3,8 +3,10 @@ package semaphore
 import (
 	"context"
 	"fmt"
+	"log"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -28,6 +30,9 @@ type Semaphore struct {
 	limitFlash int
 	limitPro   int
 	fallback   *local
+	// degraded is set while Redis is unreachable, so the switch to the local
+	// limit and back is logged once each way rather than on every call.
+	degraded atomic.Bool
 }
 
 func New(redisURL string, ttl time.Duration, limitFlash, limitPro int) (*Semaphore, error) {
@@ -70,7 +75,13 @@ func (s *Semaphore) Acquire(ctx context.Context, tier, holderID string) (func(),
 		now := time.Now().UnixMilli()
 		acquired, err := s.acquire.Run(ctx, s.client, []string{key}, now, s.ttl.Milliseconds(), s.limit(tier), holderID).Int()
 		if err != nil {
+			if ctx.Err() == nil && s.degraded.CompareAndSwap(false, true) {
+				log.Printf("semaphore: Redis unreachable (%v); limiting model calls locally until it is back", err)
+			}
 			return s.fallback.Acquire(ctx, tier)
+		}
+		if s.degraded.CompareAndSwap(true, false) {
+			log.Printf("semaphore: Redis is back")
 		}
 		if acquired == 1 {
 			return s.release(key, holderID), nil

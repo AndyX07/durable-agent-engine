@@ -3,10 +3,11 @@
 // time a signal between two statements. Everything is armed by environment
 // variables; with none set, Hit and Fault do nothing.
 //
-//	DAE_CRASH_AT  exit on the spot, as SIGKILL would          name[#n]
-//	DAE_STOP_AT   freeze with SIGSTOP until SIGCONT           name[#n]
-//	DAE_DELAY_AT  pause, then carry on, as a stall would      name[#n]=duration
-//	DAE_FAULTS    switch a fault on for every hit             name
+//	DAE_CRASH_AT      exit on the spot, as SIGKILL would          name[#n]
+//	DAE_STOP_AT       freeze with SIGSTOP until SIGCONT           name[#n]
+//	DAE_DELAY_AT      pause, then carry on, as a stall would      name[#n]=duration
+//	DAE_CRASH_CHANCE  exit with this probability on every hit     name=probability
+//	DAE_FAULTS        switch a fault on for every hit             name
 //
 // Each is a comma-separated list. "#n" acts on the nth hit of the point
 // instead of the first.
@@ -19,6 +20,7 @@ package crashpoint
 import (
 	"fmt"
 	"log"
+	"math/rand/v2"
 	"os"
 	"strconv"
 	"strings"
@@ -39,6 +41,7 @@ var (
 	crashAt = parse("DAE_CRASH_AT", os.Getenv("DAE_CRASH_AT"))
 	stopAt  = parse("DAE_STOP_AT", os.Getenv("DAE_STOP_AT"))
 	delayAt = parseDelays(os.Getenv("DAE_DELAY_AT"))
+	chances = parseChances(os.Getenv("DAE_CRASH_CHANCE"))
 	faults  = parse("DAE_FAULTS", os.Getenv("DAE_FAULTS"))
 	hits    = map[string]int{}
 )
@@ -46,8 +49,12 @@ var (
 // Hit crashes, freezes or pauses the process if the named point is armed and
 // this is the hit it is armed for.
 func Hit(name string) {
-	if crashAt == nil && stopAt == nil && delayAt == nil {
+	if crashAt == nil && stopAt == nil && delayAt == nil && chances == nil {
 		return
+	}
+	if chance, ok := chances[name]; ok && rand.Float64() < chance {
+		log.Printf("crashpoint: crashing at %s (chance %.2f)", name, chance)
+		os.Exit(ExitCode)
 	}
 	_, crash := crashAt[name]
 	_, stop := stopAt[name]
@@ -121,4 +128,23 @@ func parseDelays(value string) map[string]delay {
 		}
 	}
 	return delays
+}
+
+// parseChances reads name=probability pairs. Unlike the other points, a crash
+// chance never runs out, so a process restarted with it keeps crashing at
+// random — the steady churn of the kill-rate soak test.
+func parseChances(value string) map[string]float64 {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	chances := map[string]float64{}
+	for _, item := range strings.Split(value, ",") {
+		name, probability, found := strings.Cut(strings.TrimSpace(item), "=")
+		chance, err := strconv.ParseFloat(probability, 64)
+		if !found || name == "" || err != nil || chance <= 0 || chance > 1 {
+			panic(fmt.Sprintf("DAE_CRASH_CHANCE: want name=probability, got %q", item))
+		}
+		chances[name] = chance
+	}
+	return chances
 }
