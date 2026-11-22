@@ -18,6 +18,9 @@ const PlaybookPrefix = "playbook:"
 // Playbook scripts an agent turn by turn, so the chaos harness can drive tool
 // calls, spawns and failures through the real system without a real model.
 type Playbook struct {
+	// Label names the task for people: the web UI shows it in place of the
+	// encoded playbook. The model ignores it.
+	Label string         `json:"label,omitempty"`
 	Turns []PlaybookTurn `json:"turns"`
 }
 

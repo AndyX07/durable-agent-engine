@@ -70,6 +70,47 @@ func TestReapExpiredFencesStaleAttemptAndRequeues(t *testing.T) {
 	require.False(t, applied)
 }
 
+// A retry says why it happened: the attempt reported a failure, or its worker
+// went silent and the lease ran out. Viewers show the two differently.
+func TestRetriedEventsSayWhy(t *testing.T) {
+	db, pool, ctx := openRecoveryStore(t)
+	run, taskID := recoveryRun(t, db, pool, ctx)
+
+	first, err := db.ClaimTask(ctx, taskID, "worker-a", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, first, "claimed by someone else: is a live stack running against this database?")
+	applied, err := db.ApplyFailed(ctx, model.Outcome{
+		TaskID: taskID, RunID: run.ID, Attempt: first.Attempt, Kind: model.OutcomeFailed, Error: "model timed out",
+	}, 3, 100)
+	require.NoError(t, err)
+	require.True(t, applied)
+
+	_, err = db.ClaimTask(ctx, taskID, "worker-b", time.Minute)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `UPDATE tasks SET lease_expires_at = now() - interval '1 second' WHERE id = $1`, taskID)
+	require.NoError(t, err)
+	_, err = db.ReapExpired(ctx, 3, 100, 10)
+	require.NoError(t, err)
+
+	rows, err := pool.Query(ctx, `
+		SELECT payload->>'reason', coalesce(payload->>'error', ''), (payload->>'attempt')::int
+		FROM events WHERE run_id = $1 AND type = 'task_retried' ORDER BY seq`, run.ID)
+	require.NoError(t, err)
+	defer rows.Close()
+	var retries [][]any
+	for rows.Next() {
+		var reason, message string
+		var attempt int
+		require.NoError(t, rows.Scan(&reason, &message, &attempt))
+		retries = append(retries, []any{reason, message, attempt})
+	}
+	require.NoError(t, rows.Err())
+	require.Equal(t, [][]any{
+		{"attempt_failed", "model timed out", 0},
+		{"lease_expired", "", 1},
+	}, retries)
+}
+
 func TestReapStuckPendingRestoresMissingDispatch(t *testing.T) {
 	db, pool, ctx := openRecoveryStore(t)
 	_, taskID := recoveryRun(t, db, pool, ctx)

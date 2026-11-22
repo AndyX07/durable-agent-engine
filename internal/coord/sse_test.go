@@ -77,6 +77,14 @@ func (r *sseRecorder) String() string {
 	return r.body.String()
 }
 
+// waitFor waits until the stream contains want. Counting flushes is fragile:
+// every SSE message is its own flush, including the caught_up marker.
+func (r *sseRecorder) waitFor(t *testing.T, want string) {
+	t.Helper()
+	require.Eventually(t, func() bool { return strings.Contains(r.String(), want) },
+		2*time.Second, time.Millisecond, "stream never contained %q", want)
+}
+
 // serve runs the handler until the returned stop function is called.
 func serve(t *testing.T, gateway *Gateway, target string) (*sseRecorder, func()) {
 	t.Helper()
@@ -114,8 +122,7 @@ func TestEventsHandlerCatchesCommitDuringHistoryQuery(t *testing.T) {
 	reader.append(model.Event{ID: 2, RunID: "run", Seq: 2, Type: "task_started"})
 	gateway.Hub.Notify("run")
 	close(gate)
-	<-response.flushed
-	<-response.flushed
+	response.waitFor(t, `"seq":2`)
 	stop()
 
 	body := response.String()
@@ -143,10 +150,34 @@ func TestEventsHandlerReconnectFromSequenceSkipsAlreadySeenHistory(t *testing.T)
 	gateway := NewGateway(reader, nil)
 	gateway.listening.Store(true)
 	response, stop := serve(t, gateway, "/runs/run/events?from=1")
-	<-response.flushed
+	response.waitFor(t, "event: caught_up")
 	stop()
-	require.NotContains(t, response.String(), `"seq":1`)
+	require.NotContains(t, response.String(), `"seq":1,`)
 	require.Contains(t, response.String(), `"seq":2`)
+}
+
+// History first, then caught_up carrying the last replayed seq, then live
+// events after it.
+func TestEventsHandlerMarksWhereHistoryEnds(t *testing.T) {
+	reader := &memoryEventReader{events: []model.Event{
+		{ID: 1, RunID: "run", Seq: 1, Type: "run_submitted"},
+		{ID: 2, RunID: "run", Seq: 2, Type: "task_started"},
+	}}
+	gateway := NewGateway(reader, nil)
+	gateway.listening.Store(true)
+	response, stop := serve(t, gateway, "/runs/run/events")
+	response.waitFor(t, "event: caught_up")
+	reader.append(model.Event{ID: 3, RunID: "run", Seq: 3, Type: "task_completed"})
+	gateway.Hub.Notify("run")
+	response.waitFor(t, `"seq":3`)
+	stop()
+
+	body := response.String()
+	marker := strings.Index(body, "event: caught_up\ndata: {\"seq\":2}\n\n")
+	require.GreaterOrEqual(t, marker, 0, "the marker carries the last replayed seq")
+	require.Less(t, strings.Index(body, `"seq":2,`), marker, "replayed history comes before it")
+	require.Greater(t, strings.Index(body, `"seq":3,`), marker, "live events come after it")
+	require.Equal(t, 1, strings.Count(body, "event: caught_up"), "sent once per connection")
 }
 
 func TestEventsHandlerSendsEachEventOnceAcrossRepeatedNotifications(t *testing.T) {
@@ -160,10 +191,10 @@ func TestEventsHandlerSendsEachEventOnceAcrossRepeatedNotifications(t *testing.T
 	for range 5 {
 		gateway.Hub.Notify("run")
 	}
-	<-response.flushed
+	response.waitFor(t, `"seq":1`)
 	time.Sleep(30 * time.Millisecond)
 	stop()
-	require.Equal(t, 1, strings.Count(response.String(), `"seq":1`))
+	require.Equal(t, 1, strings.Count(response.String(), `"seq":1,`), "the event, not the caught_up marker")
 }
 
 func TestEventsHandlerFallsBackToPollingWhenListenerIsDown(t *testing.T) {
@@ -172,12 +203,22 @@ func TestEventsHandlerFallsBackToPollingWhenListenerIsDown(t *testing.T) {
 	gateway.PollInterval = 5 * time.Millisecond
 	response, stop := serve(t, gateway, "/runs/run/events")
 
-	<-response.flushed // degraded status was sent
+	response.waitFor(t, "event: degraded")
 	reader.append(model.Event{ID: 1, RunID: "run", Seq: 1, Type: "run_submitted"})
-	<-response.flushed // durable event arrived through polling, with no notification
+	response.waitFor(t, `"seq":1`) // arrived through polling, with no notification
 	stop()
 	require.Contains(t, response.String(), "event: degraded")
 	require.Contains(t, response.String(), `"seq":1`)
+}
+
+// A quiet stream still pings, so a client can tell it from a dead one.
+func TestEventsHandlerPingsAQuietStream(t *testing.T) {
+	gateway := NewGateway(&memoryEventReader{}, nil)
+	gateway.listening.Store(true)
+	gateway.PingInterval = 5 * time.Millisecond
+	response, stop := serve(t, gateway, "/runs/run/events")
+	response.waitFor(t, "event: ping\ndata: {}\n\n")
+	stop()
 }
 
 func TestEventsHandlerStreamsTokensSeparatelyFromState(t *testing.T) {
@@ -191,9 +232,8 @@ func TestEventsHandlerStreamsTokensSeparatelyFromState(t *testing.T) {
 		return len(gateway.Hub.subscribers["run"]) == 1
 	}, time.Second, time.Millisecond)
 	gateway.Hub.PublishToken(model.Token{RunID: "run", TaskID: "task", Chunk: "hel"})
-	<-response.flushed
+	response.waitFor(t, "event: token\ndata: {\"run_id\":\"run\",\"task_id\":\"task\",\"chunk\":\"hel\"}")
 	stop()
-	require.Contains(t, response.String(), "event: token\ndata: {\"run_id\":\"run\",\"task_id\":\"task\",\"chunk\":\"hel\"}")
 }
 
 func TestHubDeliversDuplicateTokensAndCoalescesWakes(t *testing.T) {

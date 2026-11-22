@@ -129,12 +129,17 @@ type Gateway struct {
 	Store        EventsReader
 	Hub          *Hub
 	PollInterval time.Duration
+	// PingInterval spaces the pings sent on a quiet stream. A client cannot
+	// tell a silent stream from a dead one, such as a connection a proxy kept
+	// open after the coordinator died, so it treats a few missed pings as a
+	// dropped connection and reconnects.
+	PingInterval time.Duration
 	Logger       *log.Logger
 	listening    atomic.Bool
 }
 
 func NewGateway(store EventsReader, logger *log.Logger) *Gateway {
-	return &Gateway{Store: store, Hub: NewHub(), PollInterval: time.Second, Logger: logger}
+	return &Gateway{Store: store, Hub: NewHub(), PollInterval: time.Second, PingInterval: 5 * time.Second, Logger: logger}
 }
 
 func (g *Gateway) EventsHandler() http.Handler {
@@ -185,6 +190,12 @@ func (g *Gateway) serveEvents(w http.ResponseWriter, r *http.Request) {
 	if !writeEvents(w, flusher, history, &lastSeq) {
 		return
 	}
+	// caught_up marks where replayed history ends and live delivery begins.
+	// Token chunks are never replayed, so a client learns here that any task
+	// already running is mid-turn: the start of its current turn is gone.
+	if !writeSSE(w, flusher, "caught_up", map[string]int64{"seq": lastSeq}) {
+		return
+	}
 
 	pollEvery := g.PollInterval
 	if pollEvery <= 0 {
@@ -192,10 +203,20 @@ func (g *Gateway) serveEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	poll := time.NewTicker(pollEvery)
 	defer poll.Stop()
+	pingEvery := g.PingInterval
+	if pingEvery <= 0 {
+		pingEvery = 5 * time.Second
+	}
+	ping := time.NewTicker(pingEvery)
+	defer ping.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
 			return
+		case <-ping.C:
+			if !writeSSE(w, flusher, "ping", struct{}{}) {
+				return
+			}
 		case token, ok := <-sub.Tokens():
 			if !ok || !writeSSE(w, flusher, "token", token) {
 				return
