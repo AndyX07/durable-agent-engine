@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/AndyX07/durable-agent-engine/internal/model"
@@ -48,6 +49,45 @@ func RunsHandler(runs RunCreator, budget int) http.Handler {
 		}{RunID: run.ID}); err != nil && !errors.Is(err, context.Canceled) {
 			return
 		}
+	})
+}
+
+type RunLister interface {
+	RecentRuns(context.Context, int) ([]model.RunSummary, error)
+}
+
+const (
+	defaultRunList = 20
+	maxRunList     = 100
+)
+
+// RunListHandler serves GET /runs, newest first. ?limit= picks how many, up
+// to maxRunList.
+func RunListHandler(runs RunLister) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		limit := defaultRunList
+		if value := r.URL.Query().Get("limit"); value != "" {
+			parsed, err := strconv.Atoi(value)
+			if err != nil || parsed < 1 || parsed > maxRunList {
+				http.Error(w, "limit must be between 1 and 100", http.StatusBadRequest)
+				return
+			}
+			limit = parsed
+		}
+		list, err := runs.RecentRuns(r.Context(), limit)
+		if err != nil {
+			http.Error(w, "runs unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			Runs []model.RunSummary `json:"runs"`
+		}{Runs: list})
 	})
 }
 

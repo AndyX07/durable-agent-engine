@@ -13,6 +13,7 @@ import (
 	"github.com/AndyX07/durable-agent-engine/internal/broker"
 	"github.com/AndyX07/durable-agent-engine/internal/config"
 	"github.com/AndyX07/durable-agent-engine/internal/coord"
+	"github.com/AndyX07/durable-agent-engine/internal/semaphore"
 	"github.com/AndyX07/durable-agent-engine/internal/store"
 	"github.com/AndyX07/durable-agent-engine/internal/tokens"
 )
@@ -38,8 +39,20 @@ func main() {
 	defer queue.Close()
 
 	gateway := coord.NewGateway(db, log.Default())
+	cluster := coord.Cluster{Workers: db, Heartbeat: cfg.Heartbeat, Queues: queue}
+	if cfg.RedisURL != "" {
+		// Read-only here: the coordinator never acquires a permit, it only
+		// reports how many the workers hold.
+		permits, err := semaphore.New(cfg.RedisURL, cfg.SemTTL, cfg.SemLimitFlash, cfg.SemLimitPro)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer permits.Close()
+		cluster.Permits = permits
+	}
 	mux := http.NewServeMux()
-	mux.Handle("GET /cluster", coord.ClusterHandler(db, cfg.Heartbeat))
+	mux.Handle("GET /cluster", coord.ClusterHandler(cluster))
+	mux.Handle("GET /runs", coord.RunListHandler(db))
 	mux.Handle("POST /runs", coord.RunsHandler(db, cfg.RunTokenBudget))
 	mux.Handle("GET /runs/{id}", coord.RunHandler(db))
 	mux.Handle("GET /runs/{id}/events", gateway.EventsHandler())

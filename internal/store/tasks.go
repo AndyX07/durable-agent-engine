@@ -40,7 +40,16 @@ func (s *Store) ClaimTask(ctx context.Context, taskID, workerID string, lease ti
 		return nil, err
 	}
 
-	if err := appendEvent(ctx, tx, task.RunID, "task_started", map[string]any{"task_id": task.ID, "worker_id": workerID, "attempt": task.Attempt}); err != nil {
+	// Steps that already have a result will be replayed from the journal
+	// instead of run again: after a crash, and for a parent resuming after
+	// fan-in. Reported so a viewer can tell a resumed task from a fresh one.
+	var journaled int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM task_events WHERE task_id = $1 AND result IS NOT NULL`, task.ID).Scan(&journaled); err != nil {
+		return nil, err
+	}
+	if err := appendEvent(ctx, tx, task.RunID, "task_started", map[string]any{
+		"task_id": task.ID, "worker_id": workerID, "attempt": task.Attempt, "journaled_steps": journaled,
+	}); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -452,7 +461,10 @@ func (s *Store) ApplySpawned(ctx context.Context, outcome model.Outcome, maxDept
 		return false, err
 	}
 	for _, child := range children {
-		if err := appendEvent(ctx, tx, runID, "task_created", map[string]any{"task_id": child.id, "parent_id": outcome.TaskID, "child_index": child.index}); err != nil {
+		if err := appendEvent(ctx, tx, runID, "task_created", map[string]any{
+			"task_id": child.id, "parent_id": outcome.TaskID, "child_index": child.index,
+			"prompt": outcome.Children[child.index].Prompt, "model_tier": child.modelTier,
+		}); err != nil {
 			_ = tx.Rollback(ctx)
 			return false, err
 		}

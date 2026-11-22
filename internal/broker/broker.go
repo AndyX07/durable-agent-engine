@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AndyX07/durable-agent-engine/internal/model"
 	"github.com/rabbitmq/amqp091-go"
 )
 
@@ -213,6 +214,7 @@ func declareTopology(conn *amqp091.Connection) error {
 	if err := channel.ExchangeDeclare(DeadExchange, "direct", true, false, false, false, nil); err != nil {
 		return err
 	}
+	// Keep InspectedQueues in step with the queues declared here.
 	for _, queue := range []struct{ name, deadKey string }{
 		{"tasks.flash", TasksDeadQueue},
 		{"tasks.pro", TasksDeadQueue},
@@ -345,6 +347,65 @@ func subscribe(session *session, queue string) (<-chan amqp091.Delivery, error) 
 		return nil, err
 	}
 	return deliveries, nil
+}
+
+// ErrReconnecting means the client is between connections, so it has nothing
+// to read from.
+var ErrReconnecting = errors.New("broker connection is down; reconnecting")
+
+// InspectedQueues are the queues QueueDepths reports, in topology order.
+var InspectedQueues = []string{"tasks.flash", "tasks.pro", ResultsQueue, TasksDeadQueue, ResultsDead}
+
+// QueueDepths reads each queue's waiting messages and consumers with passive
+// declares, which change nothing. Unlike publishing, it does not wait for an
+// outage to end: an observer wants "down" now, not an answer later.
+func (c *Client) QueueDepths(ctx context.Context) (map[string]model.QueueDepth, error) {
+	c.mu.Lock()
+	ready, session, closed := c.ready, c.session, c.closed
+	c.mu.Unlock()
+	if closed {
+		return nil, amqp091.ErrClosed
+	}
+	select {
+	case <-ready:
+	default:
+		return nil, ErrReconnecting
+	}
+	// amqp091 calls take no context, and on a connection that is dead but not
+	// yet noticed one can block until the heartbeat gives up. Read in the
+	// background so ctx bounds the wait; the read ends when the connection does.
+	type answer struct {
+		depths map[string]model.QueueDepth
+		err    error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		depths, err := inspect(session.conn)
+		answered <- answer{depths, err}
+	}()
+	select {
+	case got := <-answered:
+		return got.depths, got.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func inspect(conn *amqp091.Connection) (map[string]model.QueueDepth, error) {
+	channel, err := conn.Channel()
+	if err != nil {
+		return nil, err
+	}
+	defer channel.Close()
+	depths := make(map[string]model.QueueDepth, len(InspectedQueues))
+	for _, name := range InspectedQueues {
+		queue, err := channel.QueueDeclarePassive(name, true, false, false, false, nil)
+		if err != nil {
+			return nil, err // a passive declare of a missing queue also closes the channel
+		}
+		depths[name] = model.QueueDepth{Ready: queue.Messages, Consumers: queue.Consumers}
+	}
+	return depths, nil
 }
 
 func IsConnectionError(err error) bool {

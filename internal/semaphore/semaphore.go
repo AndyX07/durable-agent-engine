@@ -2,13 +2,16 @@ package semaphore
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"math/rand/v2"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/AndyX07/durable-agent-engine/internal/model"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -90,6 +93,36 @@ func (s *Semaphore) Acquire(ctx context.Context, tier, holderID string) (func(),
 			return nil, err
 		}
 	}
+}
+
+// ErrNoRedis means the semaphore was built without a Redis URL, so there is
+// no shared count to report.
+var ErrNoRedis = errors.New("semaphore: no Redis configured")
+
+// Usage reports how many permits each tier has out. A permit's score is its
+// expiry, so counting only unexpired ones leaves out holders that died with a
+// permit: they stop counting when their TTL passes, as they stop blocking
+// acquires, without waiting for the next acquire to prune them. The limits are
+// this process's SEM_LIMIT_* settings, which the workers read from the same
+// environment.
+func (s *Semaphore) Usage(ctx context.Context) (map[string]model.PermitUsage, error) {
+	return s.usage(ctx, []string{"flash", "pro"})
+}
+
+func (s *Semaphore) usage(ctx context.Context, tiers []string) (map[string]model.PermitUsage, error) {
+	if s.client == nil {
+		return nil, ErrNoRedis
+	}
+	now := strconv.FormatInt(time.Now().UnixMilli(), 10)
+	usage := make(map[string]model.PermitUsage, len(tiers))
+	for _, tier := range tiers {
+		held, err := s.client.ZCount(ctx, "sem:"+tier, "("+now, "+inf").Result()
+		if err != nil {
+			return nil, err
+		}
+		usage[tier] = model.PermitUsage{Held: int(held), Limit: s.limit(tier)}
+	}
+	return usage, nil
 }
 
 func (s *Semaphore) Close() error {

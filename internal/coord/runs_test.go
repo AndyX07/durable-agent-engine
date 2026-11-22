@@ -2,10 +2,12 @@ package coord
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/AndyX07/durable-agent-engine/internal/model"
 	"github.com/stretchr/testify/require"
@@ -48,6 +50,46 @@ func TestRunsHandlerRejectsInvalidRequests(t *testing.T) {
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/runs", strings.NewReader(`{"goal":""}`)))
 	require.Equal(t, http.StatusBadRequest, response.Code)
+}
+
+type fakeRunLister struct {
+	limit int
+	runs  []model.RunSummary
+	err   error
+}
+
+func (f *fakeRunLister) RecentRuns(_ context.Context, limit int) ([]model.RunSummary, error) {
+	f.limit = limit
+	return f.runs, f.err
+}
+
+func TestRunListHandlerListsRecentRuns(t *testing.T) {
+	submitted := time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
+	lister := &fakeRunLister{runs: []model.RunSummary{
+		{ID: "run-2", Goal: "second", Status: model.RunActive, SubmittedAt: submitted},
+	}}
+	response := httptest.NewRecorder()
+	RunListHandler(lister).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/runs", nil))
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Equal(t, 20, lister.limit, "default page size")
+	require.JSONEq(t, `{"runs":[{"id":"run-2","goal":"second","status":"active","tokens_used":0,"submitted_at":"2026-11-18T09:00:00Z"}]}`,
+		response.Body.String())
+
+	response = httptest.NewRecorder()
+	RunListHandler(lister).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/runs?limit=5", nil))
+	require.Equal(t, http.StatusOK, response.Code)
+	require.Equal(t, 5, lister.limit)
+}
+
+func TestRunListHandlerRejectsBadLimitsAndReportsStoreErrors(t *testing.T) {
+	for _, limit := range []string{"0", "101", "ten"} {
+		response := httptest.NewRecorder()
+		RunListHandler(&fakeRunLister{}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/runs?limit="+limit, nil))
+		require.Equal(t, http.StatusBadRequest, response.Code, "limit=%s", limit)
+	}
+	response := httptest.NewRecorder()
+	RunListHandler(&fakeRunLister{err: errors.New("database down")}).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/runs", nil))
+	require.Equal(t, http.StatusServiceUnavailable, response.Code)
 }
 
 func TestRunHandlerReturnsPersistedRunStatus(t *testing.T) {

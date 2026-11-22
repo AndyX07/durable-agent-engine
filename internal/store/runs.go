@@ -29,7 +29,7 @@ func (s *Store) CreateRun(ctx context.Context, goal string, budget int) (model.R
 		return model.Run{}, err
 	}
 
-	if err := appendEvent(ctx, tx, runID, "run_submitted", map[string]string{"task_id": taskID, "goal": goal}); err != nil {
+	if err := appendEvent(ctx, tx, runID, "run_submitted", map[string]string{"task_id": taskID, "goal": goal, "model_tier": "pro"}); err != nil {
 		return model.Run{}, err
 	}
 	dispatch, err := json.Marshal(model.Dispatch{TaskID: taskID, RunID: runID, ModelTier: "pro"})
@@ -43,6 +43,29 @@ func (s *Store) CreateRun(ctx context.Context, goal string, budget int) (model.R
 		return model.Run{}, err
 	}
 	return model.Run{ID: runID}, nil
+}
+
+// RecentRuns lists the newest runs first. There is no index on submitted_at:
+// this sorts the whole runs table, which is fine for a demo's few hundred
+// rows and would need one in front of real traffic.
+func (s *Store) RecentRuns(ctx context.Context, limit int) ([]model.RunSummary, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT id::text, goal, status, tokens_used, submitted_at, completed_at
+		FROM runs ORDER BY submitted_at DESC, id LIMIT $1`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	runs := make([]model.RunSummary, 0, limit)
+	for rows.Next() {
+		var run model.RunSummary
+		if err := rows.Scan(&run.ID, &run.Goal, &run.Status, &run.TokensUsed, &run.SubmittedAt, &run.CompletedAt); err != nil {
+			return nil, err
+		}
+		runs = append(runs, run)
+	}
+	return runs, rows.Err()
 }
 
 func (s *Store) DueOutbox(ctx context.Context, limit int) ([]model.OutboxRow, error) {

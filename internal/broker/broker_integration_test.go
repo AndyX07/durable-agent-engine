@@ -135,3 +135,50 @@ func TestClientHealsAfterTheConnectionDrops(t *testing.T) {
 	require.NoError(t, <-published)
 	require.Equal(t, "during", receive(), "the same stream delivers after the reconnect")
 }
+
+// Inspection reports every queue while connected and fails at once during an
+// outage, instead of waiting for it to end the way a publish does.
+func TestQueueDepthsReportsQueuesAndFailsFastWhileDown(t *testing.T) {
+	rawURL := os.Getenv("RABBITMQ_URL")
+	if rawURL == "" {
+		t.Skip("RABBITMQ_URL is required for the RabbitMQ integration test")
+	}
+	parsed, err := url.Parse(rawURL)
+	require.NoError(t, err)
+	proxy := newCuttable(t, parsed.Host)
+	viaProxy := *parsed
+	viaProxy.Host = proxy.listener.Addr().String()
+	client, err := Open(viaProxy.String())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.Close() })
+
+	ctx := context.Background()
+	depths, err := client.QueueDepths(ctx)
+	require.NoError(t, err)
+	for _, queue := range InspectedQueues {
+		require.Contains(t, depths, queue)
+	}
+
+	proxy.cut()
+	failedBy := time.Now().Add(2 * time.Second)
+	for {
+		attempt, cancel := context.WithTimeout(ctx, time.Second)
+		_, err = client.QueueDepths(attempt)
+		cancel()
+		if err != nil {
+			break
+		}
+		require.True(t, time.Now().Before(failedBy), "inspection kept answering through the outage")
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	proxy.restore()
+	healedBy := time.Now().Add(10 * time.Second)
+	for {
+		if _, err = client.QueueDepths(ctx); err == nil {
+			break
+		}
+		require.True(t, time.Now().Before(healedBy), "inspection never recovered: %v", err)
+		time.Sleep(50 * time.Millisecond)
+	}
+}

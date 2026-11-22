@@ -46,6 +46,30 @@ type RunStatusView struct {
 	Result     string     `json:"result,omitempty"`
 }
 
+// RunSummary is one row of GET /runs, the list a viewer picks a run from.
+type RunSummary struct {
+	ID          string     `json:"id"`
+	Goal        string     `json:"goal"`
+	Status      RunStatus  `json:"status"`
+	TokensUsed  int        `json:"tokens_used"`
+	SubmittedAt time.Time  `json:"submitted_at"`
+	CompletedAt *time.Time `json:"completed_at,omitempty"`
+}
+
+// QueueDepth is what GET /cluster reports for one RabbitMQ queue. Ready counts
+// messages waiting for a consumer; messages a worker holds unacknowledged are
+// not in it, and show up as that worker's in_flight instead.
+type QueueDepth struct {
+	Ready     int `json:"ready"`
+	Consumers int `json:"consumers"`
+}
+
+// PermitUsage is how many of a tier's model-call permits are held right now.
+type PermitUsage struct {
+	Held  int `json:"held"`
+	Limit int `json:"limit"`
+}
+
 type Task struct {
 	ID          string
 	RunID       string
