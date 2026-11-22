@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"sync"
 	"time"
 
@@ -256,8 +257,8 @@ func (c *Client) PublishConfirmed(ctx context.Context, routingKey string, payloa
 			DeliveryMode: amqp091.Persistent,
 			Body:         payload,
 		})
-		if errors.Is(err, amqp091.ErrClosed) {
-			continue // the channel was already dead, so nothing was sent: wait for the next one
+		if connectionBroke(err) {
+			continue // the message never fully left: wait for the next connection and send it there
 		}
 		if err != nil {
 			return err
@@ -276,6 +277,18 @@ func (c *Client) PublishConfirmed(ctx context.Context, routingKey string, payloa
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// connectionBroke reports whether a publish failed because the connection
+// was gone. amqp091 returns ErrClosed when it already knew. When it finds out
+// from the write itself, it returns the socket's error and only then starts
+// closing the connection, on another goroutine, so for a moment the dead
+// session still looks connected. Either way the write did not finish: the
+// broker routes a message only once all of it has arrived, so sending it again
+// cannot make a second copy.
+func connectionBroke(err error) bool {
+	var socket *net.OpError
+	return errors.Is(err, amqp091.ErrClosed) || errors.As(err, &socket)
 }
 
 func (c *Client) PublishJSON(ctx context.Context, routingKey string, value any) error {

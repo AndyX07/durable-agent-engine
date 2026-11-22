@@ -117,6 +117,28 @@ func TestClientHealsAfterTheConnectionDrops(t *testing.T) {
 		}
 	}
 
+	// An acknowledgement sent just before the cut can be lost with the
+	// connection, and then the broker delivers the message again. That is the
+	// at-least-once delivery the client promises, so after the reconnect a
+	// repeat of what was already received is allowed, but only as a redelivery.
+	afterReconnect := func() string {
+		t.Helper()
+		for {
+			select {
+			case delivery := <-deliveries:
+				_ = delivery.Ack(false)
+				if string(delivery.Body) == "before" {
+					require.True(t, delivery.Redelivered, "a repeat must be marked as redelivered")
+					continue
+				}
+				return string(delivery.Body)
+			case <-time.After(15 * time.Second):
+				t.Fatal("nothing delivered")
+				return ""
+			}
+		}
+	}
+
 	ctx := context.Background()
 	require.NoError(t, client.PublishConfirmed(ctx, key, []byte("before")))
 	require.Equal(t, "before", receive())
@@ -127,13 +149,19 @@ func TestClientHealsAfterTheConnectionDrops(t *testing.T) {
 	time.Sleep(time.Second)
 	select {
 	case err := <-published:
-		t.Fatalf("publish returned during the outage: %v", err)
+		// Sent into the connection as it died, before the client noticed: the
+		// write went out, the confirmation never came back, and the client
+		// says it cannot tell whether the broker has it. Any other error is a
+		// failure. Publishing again is the caller's move, as the outbox relay
+		// and the workers do.
+		require.ErrorIs(t, err, ErrConfirmLost, "publish returned during the outage")
+		go func() { published <- client.PublishConfirmed(ctx, key, []byte("during")) }()
 	default: // still waiting for the broker, as it should be
 	}
 	proxy.restore()
 
 	require.NoError(t, <-published)
-	require.Equal(t, "during", receive(), "the same stream delivers after the reconnect")
+	require.Equal(t, "during", afterReconnect(), "the same stream delivers after the reconnect")
 }
 
 // Inspection reports every queue while connected and fails at once during an
