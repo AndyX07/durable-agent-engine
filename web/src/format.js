@@ -23,6 +23,7 @@ export const statusText = {
   blocked: 'Waiting for its children',
   completed: 'Completed',
   dead: 'Gave up',
+  cancelled: 'Cancelled',
   active: 'Running',
   failed: 'Failed',
 };

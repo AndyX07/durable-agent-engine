@@ -89,6 +89,27 @@ describe('the run fold', () => {
     expect(run.tasks.a).toBeUndefined();
     expect(run.tasks.b).toBeUndefined();
   });
+
+  it('cancels every unfinished task with the run, children first', () => {
+    const run = fold(
+      [
+        ['task_started', { task_id: 'a', worker_id: 'worker-2', attempt: 0, journaled_steps: 0 }],
+        ['task_cancelled', { task_id: 'b', attempt: 0 }],
+        ['task_cancelled', { task_id: 'a', attempt: 0 }],
+        ['task_cancelled', { task_id: 'root', attempt: 0 }],
+        ['run_cancelled', { tasks: 3 }],
+      ],
+      spawnedRun(),
+    );
+    expect(run.status).toBe('cancelled');
+    expect(Object.values(run.tasks).every((task) => task.status === 'cancelled')).toBe(true);
+    // The lease went with the cancel, so the node is no longer the worker's,
+    // but the timeline says who was running it.
+    expect(run.tasks.a.workerId).toBeNull();
+    expect(run.tasks.a.timeline.at(-1)).toEqual({ kind: 'cancelled', was: 'running', worker: 'worker-2' });
+    expect(run.tasks.b.timeline.at(-1)).toEqual({ kind: 'cancelled', was: 'pending', worker: null });
+    expect(run.tasks.root.timeline.at(-1)).toMatchObject({ kind: 'cancelled', was: 'blocked' });
+  });
 });
 
 describe('streamed text', () => {
@@ -112,6 +133,12 @@ describe('streamed text', () => {
     run = token(run, 'a', 'Next turn');
     expect(run.tasks.a.midTurn).toBe(false);
     expect(liveText(run.tasks.a)).toBe('Next turn'); // the next turn arrives whole
+  });
+
+  it('drops what a cancelled task streams before its worker finds out', () => {
+    let run = token(running(), 'a', 'Reading ');
+    run = fold([['task_cancelled', { task_id: 'a', attempt: 0 }]], run);
+    expect(token(run, 'a', 'the notes')).toBe(run);
   });
 
   it('only marks tasks that were running when history ended', () => {

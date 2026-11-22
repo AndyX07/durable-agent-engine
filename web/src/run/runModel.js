@@ -9,7 +9,7 @@ export function initialRun(runId) {
     runId,
     lastSeq: 0,
     goal: '',
-    status: 'active', // active | completed | failed
+    status: 'active', // active | completed | failed | cancelled
     rootId: null,
     tasks: {}, // id -> task
     workers: [], // every worker that has claimed a task, in first-seen order
@@ -24,7 +24,7 @@ function blankTask(id) {
     parentId: null,
     prompt: '',
     tier: '',
-    status: 'pending', // pending | running | blocked | completed | dead
+    status: 'pending', // pending | running | blocked | completed | dead | cancelled
     attempt: 0,
     workerId: null, // the worker holding it now, or the one that finished it
     journaledSteps: 0, // steps the current claim replays from the journal
@@ -139,6 +139,17 @@ export function applyEvent(state, event) {
         timeline: [...task.timeline, { kind: 'dead', error: p.error ?? '' }],
       }));
 
+    case 'task_cancelled':
+      // A running task's worker has not stopped yet: it finds out at its next
+      // heartbeat. The lease is gone already, so the node is no longer its.
+      return update(next, id, (task) => ({
+        ...task,
+        status: 'cancelled',
+        workerId: null,
+        midTurn: false,
+        timeline: [...task.timeline, { kind: 'cancelled', was: task.status, worker: task.workerId }],
+      }));
+
     case 'task_replayed': {
       // A manual replay deletes the task's subtree and starts it over with an
       // empty journal, so the tree loses those nodes too.
@@ -161,6 +172,8 @@ export function applyEvent(state, event) {
       return { ...next, status: 'completed' };
     case 'run_failed':
       return { ...next, status: 'failed' };
+    case 'run_cancelled':
+      return { ...next, status: 'cancelled' };
     default:
       return next; // an event type this page does not draw still moves the cursor
   }
@@ -171,11 +184,17 @@ function settle(task, payload) {
   return { ...task, tokens: task.tokens + (Number(payload.tokens) || 0), midTurn: false };
 }
 
+export function isFinished(task) {
+  return task.status === 'completed' || task.status === 'dead' || task.status === 'cancelled';
+}
+
 export function applyToken(state, token) {
   const task = state.tasks[token.task_id];
   // A chunk for a turn this page joined partway through would render a
-  // truncated turn, so it is dropped until the next turn starts.
-  if (!task || task.midTurn || !token.chunk) return state;
+  // truncated turn, so it is dropped until the next turn starts. So is one
+  // for a finished task: a cancelled task's worker streams on until its next
+  // heartbeat tells it to stop.
+  if (!task || task.midTurn || !token.chunk || isFinished(task)) return state;
   const last = task.timeline[task.timeline.length - 1];
   const timeline =
     last?.kind === 'text'

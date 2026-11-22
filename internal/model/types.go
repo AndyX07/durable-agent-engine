@@ -21,10 +21,13 @@ const (
 	StatusBlocked   TaskStatus = "blocked"
 	StatusCompleted TaskStatus = "completed"
 	StatusDead      TaskStatus = "dead"
+	// StatusCancelled is set only by cancelling the task's run.
+	StatusCancelled TaskStatus = "cancelled"
 )
 
+// IsTerminal reports whether the task will never run again.
 func (s TaskStatus) IsTerminal() bool {
-	return s == StatusCompleted || s == StatusDead
+	return s == StatusCompleted || s == StatusDead || s == StatusCancelled
 }
 
 // RunStatus mirrors the run_status enum.
@@ -34,6 +37,7 @@ const (
 	RunActive    RunStatus = "active"
 	RunCompleted RunStatus = "completed"
 	RunFailed    RunStatus = "failed"
+	RunCancelled RunStatus = "cancelled"
 )
 
 var (

@@ -79,18 +79,23 @@ func (s *Store) ReplayTask(ctx context.Context, taskID string) error {
 
 	var task queuedTask
 	var status model.TaskStatus
+	var runStatus model.RunStatus
 	var root bool
 	err = tx.QueryRow(ctx, `
-		SELECT id::text, run_id::text, model_tier, status, parent_id IS NULL
-		FROM tasks WHERE id = $1 FOR UPDATE`, taskID).
-		Scan(&task.id, &task.runID, &task.modelTier, &status, &root)
+		SELECT t.id::text, t.run_id::text, t.model_tier, t.status, t.parent_id IS NULL, r.status
+		FROM tasks t JOIN runs r ON r.id = t.run_id
+		WHERE t.id = $1 FOR UPDATE OF t`, taskID).
+		Scan(&task.id, &task.runID, &task.modelTier, &status, &root, &runStatus)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrTaskNotFound
 	}
 	if err != nil {
 		return err
 	}
-	if status != model.StatusDead {
+	// A cancelled run stays cancelled. Replaying a task that died before the
+	// cancel would start work nobody is waiting for, and its fan-in would wake
+	// a cancelled parent.
+	if status != model.StatusDead || runStatus == model.RunCancelled {
 		return ErrReplayConflict
 	}
 
@@ -98,7 +103,7 @@ func (s *Store) ReplayTask(ctx context.Context, taskID string) error {
 	if err := tx.QueryRow(ctx, `
 		SELECT EXISTS (
 			SELECT 1 FROM tasks
-			WHERE parent_id = $1 AND status NOT IN ('completed', 'dead')
+			WHERE parent_id = $1 AND status NOT IN ('completed', 'dead', 'cancelled')
 		)`, taskID).Scan(&inFlightChildren); err != nil {
 		return err
 	}
@@ -289,7 +294,7 @@ func (s *Store) ReapOrphanedParents(ctx context.Context, limit int) (int, error)
 			WHERE p.status = 'blocked'
 				AND NOT EXISTS (
 					SELECT 1 FROM tasks c
-					WHERE c.parent_id = p.id AND c.status NOT IN ('completed', 'dead')
+					WHERE c.parent_id = p.id AND c.status NOT IN ('completed', 'dead', 'cancelled')
 				)
 			ORDER BY p.updated_at
 			LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&parent.id, &parent.runID, &parent.modelTier, &spawnSeq)

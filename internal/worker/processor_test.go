@@ -288,6 +288,19 @@ func TestProcessorDeadLettersTerminalDuplicate(t *testing.T) {
 	require.False(t, delivery.acked)
 }
 
+// A run's dispatches can still be in the queue when it is cancelled. They are
+// expected, not a fault, so they are dropped rather than dead-lettered.
+func TestProcessorAcknowledgesDispatchForCancelledTask(t *testing.T) {
+	dispatch, err := json.Marshal(model.Dispatch{TaskID: "task-1"})
+	require.NoError(t, err)
+	delivery := &fakeTaskDelivery{body: dispatch}
+	processor := Processor{Store: fakeTaskStore{status: model.StatusCancelled}, WorkerID: "worker-1"}
+
+	processor.Handle(context.Background(), delivery)
+	require.True(t, delivery.acked)
+	require.False(t, delivery.nacked)
+}
+
 func TestProcessorAcknowledgesNonterminalDuplicate(t *testing.T) {
 	dispatch, err := json.Marshal(model.Dispatch{TaskID: "task-1"})
 	require.NoError(t, err)

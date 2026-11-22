@@ -29,6 +29,12 @@ export async function getCluster(signal) {
   return read(await fetch('/cluster', { signal }));
 }
 
+// cancelRun stops a run. Once it returns the run is cancelled; workers still
+// running its tasks let go of them at their next heartbeat.
+export async function cancelRun(runId) {
+  return read(await fetch(`/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }));
+}
+
 // killWorker asks the coordinator to kill a worker. 202 means the command was
 // sent; the worker's heartbeat stopping is what shows it worked.
 export async function killWorker(workerId) {

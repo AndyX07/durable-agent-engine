@@ -10,19 +10,19 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// TerminalConvergence is I1: the run finished, as completed or failed, and so
-// did every task in it.
+// TerminalConvergence is I1: the run finished, as completed, failed or
+// cancelled, and so did every task in it.
 func TerminalConvergence(ctx context.Context, db *pgxpool.Pool, runID string) error {
 	var status string
 	if err := db.QueryRow(ctx, `SELECT status FROM runs WHERE id = $1`, runID).Scan(&status); err != nil {
 		return fmt.Errorf("I1: read run: %w", err)
 	}
-	if status != "completed" && status != "failed" {
-		return fmt.Errorf("I1: run is %s, not completed or failed", status)
+	if status != "completed" && status != "failed" && status != "cancelled" {
+		return fmt.Errorf("I1: run is %s, not completed, failed or cancelled", status)
 	}
 	rows, err := db.Query(ctx, `
 		SELECT id::text || ' (' || status || ')' FROM tasks
-		WHERE run_id = $1 AND status NOT IN ('completed', 'dead') ORDER BY created_at`, runID)
+		WHERE run_id = $1 AND status NOT IN ('completed', 'dead', 'cancelled') ORDER BY created_at`, runID)
 	if err != nil {
 		return fmt.Errorf("I1: read tasks: %w", err)
 	}
@@ -72,7 +72,7 @@ func NoOrphans(ctx context.Context, db *pgxpool.Pool, runID string, grace time.D
 			OR (t.status = 'pending' AND t.updated_at < now() - $2 * interval '1 second'
 				AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.task_id = t.id))
 			OR (t.status = 'blocked'
-				AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id = t.id AND c.status NOT IN ('completed', 'dead'))
+				AND NOT EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id = t.id AND c.status NOT IN ('completed', 'dead', 'cancelled'))
 				AND (SELECT max(c.updated_at) FROM tasks c WHERE c.parent_id = t.id) < now() - $2 * interval '1 second')
 		)`, runID, grace.Seconds())
 	if err != nil {
@@ -91,13 +91,14 @@ func NoOrphans(ctx context.Context, db *pgxpool.Pool, runID string, grace time.D
 // SingleOwnership is I4: no attempt of a task ended twice. It cannot be read
 // from final state, because a second transition overwrites the first, so it
 // is read from the append-only event log, where every way an attempt can end
-// (completed, retried, dead) names the attempt that ended. An explicit replay
-// restarts attempts at 0, so counting starts over after task_replayed.
+// (completed, retried, dead, cancelled) names the attempt that ended. An
+// explicit replay restarts attempts at 0, so counting starts over after
+// task_replayed.
 func SingleOwnership(ctx context.Context, db *pgxpool.Pool, runID string) error {
 	rows, err := db.Query(ctx, `
 		SELECT type, payload->>'task_id', coalesce(payload->>'attempt', '')
 		FROM events
-		WHERE run_id = $1 AND type IN ('task_completed', 'task_retried', 'task_dead', 'task_replayed')
+		WHERE run_id = $1 AND type IN ('task_completed', 'task_retried', 'task_dead', 'task_cancelled', 'task_replayed')
 		ORDER BY seq`, runID)
 	if err != nil {
 		return fmt.Errorf("I4: read events: %w", err)

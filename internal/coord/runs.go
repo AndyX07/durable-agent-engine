@@ -116,3 +116,38 @@ func RunHandler(runs RunReader) http.Handler {
 		_ = json.NewEncoder(w).Encode(view)
 	})
 }
+
+type RunCanceller interface {
+	CancelRun(ctx context.Context, runID string, estimate int) (int, error)
+}
+
+// CancelHandler serves POST /runs/{id}/cancel. The run is cancelled when this
+// returns 200; workers still running its tasks let go of them within one
+// heartbeat, on their own. 409 means the run had already finished.
+func CancelHandler(runs RunCanceller, estimate int) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		runID := r.PathValue("id")
+		cancelled, err := runs.CancelRun(r.Context(), runID, estimate)
+		switch {
+		case errors.Is(err, store.ErrRunNotFound):
+			http.Error(w, "run not found", http.StatusNotFound)
+			return
+		case errors.Is(err, store.ErrRunFinished):
+			http.Error(w, "run has already finished", http.StatusConflict)
+			return
+		case err != nil:
+			http.Error(w, "unable to cancel run", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(struct {
+			RunID          string `json:"run_id"`
+			CancelledTasks int    `json:"cancelled_tasks"`
+		}{RunID: runID, CancelledTasks: cancelled})
+	})
+}

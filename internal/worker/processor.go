@@ -90,8 +90,12 @@ func (p Processor) Handle(ctx context.Context, delivery TaskDelivery) {
 		return
 	}
 	if task == nil {
+		// Nothing to claim. A dispatch for a task that finished should not
+		// exist, so it is dead-lettered to be looked at. Any other is a benign
+		// duplicate: the task is running or blocked elsewhere, or its run was
+		// cancelled after this dispatch was published.
 		status, statusErr := p.Store.TaskStatus(ctx, dispatch.TaskID)
-		if statusErr == nil && status.IsTerminal() {
+		if statusErr == nil && status.IsTerminal() && status != model.StatusCancelled {
 			_ = delivery.Nack(false, false)
 		} else {
 			_ = delivery.Ack(false)
@@ -256,8 +260,8 @@ type modelRequest struct {
 }
 
 // fail reports a failed attempt — unless this attempt has been fenced. Then the
-// task belongs to a newer attempt, there is nothing to report, and the
-// delivery is a stale copy, so the worker just lets go.
+// task belongs to a newer attempt or its run was cancelled, there is nothing to
+// report, and the delivery is a stale copy, so the worker just lets go.
 //
 // Losing the task can surface as many errors, not only ErrFenced: a worker
 // that froze between passing the journal guard and writing finds its
@@ -269,7 +273,11 @@ func (p Processor) fail(ctx, agentCtx context.Context, delivery TaskDelivery, ta
 		fenced = errors.Is(p.Store.HeartbeatTask(ctx, task.ID, p.WorkerID, task.Attempt, p.Lease), model.ErrFenced)
 	}
 	if fenced {
-		p.logf("task %s attempt %d: replaced by a newer attempt, stopping", task.ID, task.Attempt)
+		if status, err := p.Store.TaskStatus(ctx, task.ID); err == nil && status == model.StatusCancelled {
+			p.logf("task %s attempt %d: its run was cancelled, stopping", task.ID, task.Attempt)
+		} else {
+			p.logf("task %s attempt %d: replaced by a newer attempt, stopping", task.ID, task.Attempt)
+		}
 		_ = delivery.Ack(false)
 		return
 	}

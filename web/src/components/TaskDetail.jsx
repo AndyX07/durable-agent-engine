@@ -126,9 +126,22 @@ function TimelineEntry({ entry }) {
       return <li className="tl tl-completed">Completed</li>;
     case 'dead':
       return <li className="tl tl-dead">Gave up{entry.error ? `: ${entry.error}` : ''}</li>;
+    case 'cancelled':
+      return <li className="tl tl-cancelled">{cancelledText(entry)}</li>;
     case 'replayed':
       return <li className="tl">Started over by hand with an empty journal</li>;
     default:
       return null;
+  }
+}
+
+function cancelledText({ was, worker }) {
+  switch (was) {
+    case 'running':
+      return `Cancelled with its run. ${worker ?? 'Its worker'} stops at its next heartbeat and reports nothing; what it already did stays done.`;
+    case 'blocked':
+      return 'Cancelled with its run while it waited for its subtasks.';
+    default:
+      return 'Cancelled with its run before a worker picked it up.';
   }
 }

@@ -285,6 +285,55 @@ button:focus-visible {
   min-width: 0;
 }
 
+.run-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.cancel-run {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.cancel-button {
+  padding: 4px 12px;
+  border: 1px solid color-mix(in srgb, var(--dead) 50%, var(--border));
+  border-radius: 8px;
+  background: none;
+  color: var(--dead);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cancel-button:hover {
+  background: color-mix(in srgb, var(--dead) 10%, transparent);
+}
+
+.cancel-button-confirm,
+.cancel-button-confirm:hover {
+  background: var(--dead);
+  border-color: var(--dead);
+  color: var(--on-status);
+}
+
+.cancel-button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.cancel-error {
+  max-width: 220px;
+  color: var(--dead);
+  font-size: 12px;
+  text-align: right;
+}
+
 .run-title h1 {
   font-size: 18px;
   font-weight: 650;
@@ -444,6 +493,11 @@ button:focus-visible {
   border-color: var(--dead);
 }
 
+.node-cancelled {
+  border-style: dashed;
+  opacity: 0.7;
+}
+
 .node-selected {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent);
@@ -542,6 +596,10 @@ button:focus-visible {
 
 .status-icon.dead {
   color: var(--dead);
+}
+
+.status-icon.cancelled {
+  color: var(--muted);
 }
 
 @keyframes spin {
@@ -717,6 +775,11 @@ button:focus-visible {
 .tl-dead {
   border-left-color: var(--dead);
   color: var(--dead);
+}
+
+.tl-cancelled {
+  border-left-color: var(--muted);
+  color: var(--muted);
 }
 
 .timeline-end {
@@ -983,6 +1046,17 @@ button:focus-visible {
   .run-head {
     padding: 16px 16px 12px;
     flex-direction: column;
+  }
+
+  .run-actions,
+  .cancel-run {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+  }
+
+  .cancel-error {
+    text-align: left;
   }
 
   .legend {

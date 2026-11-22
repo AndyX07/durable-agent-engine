@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/AndyX07/durable-agent-engine/internal/model"
+	"github.com/AndyX07/durable-agent-engine/internal/store"
 	"github.com/stretchr/testify/require"
 )
 
@@ -102,4 +103,47 @@ func TestRunHandlerReturnsPersistedRunStatus(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	require.Equal(t, http.StatusOK, response.Code)
 	require.JSONEq(t, `{"id":"run-1","status":"completed","task_status":"completed","result":"answer"}`, response.Body.String())
+}
+
+type fakeRunCanceller struct {
+	runID    string
+	estimate int
+	err      error
+}
+
+func (f *fakeRunCanceller) CancelRun(_ context.Context, runID string, estimate int) (int, error) {
+	f.runID, f.estimate = runID, estimate
+	return 3, f.err
+}
+
+func cancelRequest(runID string) *http.Request {
+	request := httptest.NewRequest(http.MethodPost, "/runs/"+runID+"/cancel", nil)
+	request.SetPathValue("id", runID)
+	return request
+}
+
+func TestCancelHandlerCancelsTheRun(t *testing.T) {
+	runs := new(fakeRunCanceller)
+	response := httptest.NewRecorder()
+
+	CancelHandler(runs, 100).ServeHTTP(response, cancelRequest("run-1"))
+	require.Equal(t, http.StatusOK, response.Code)
+	require.JSONEq(t, `{"run_id":"run-1","cancelled_tasks":3}`, response.Body.String())
+	require.Equal(t, "run-1", runs.runID)
+	require.Equal(t, 100, runs.estimate, "the estimate each spawned child reserved is handed back")
+}
+
+func TestCancelHandlerMapsStoreErrors(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		want int
+	}{
+		{store.ErrRunNotFound, http.StatusNotFound},
+		{store.ErrRunFinished, http.StatusConflict},
+		{errors.New("connection refused"), http.StatusServiceUnavailable},
+	} {
+		response := httptest.NewRecorder()
+		CancelHandler(&fakeRunCanceller{err: test.err}, 100).ServeHTTP(response, cancelRequest("run-1"))
+		require.Equal(t, test.want, response.Code, "for %v", test.err)
+	}
 }

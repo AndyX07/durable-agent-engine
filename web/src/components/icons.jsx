@@ -31,6 +31,13 @@ export function StatusIcon({ status }) {
           <path d="M5.5 5.5l5 5M10.5 5.5l-5 5" stroke="var(--on-status)" strokeWidth="1.8" strokeLinecap="round" />
         </svg>
       );
+    case 'cancelled':
+      return (
+        <svg {...common}>
+          <circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          <path d="M3.6 12.4l8.8-8.8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
+      );
     default:
       return (
         <svg {...common}>

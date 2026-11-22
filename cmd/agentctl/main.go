@@ -42,6 +42,8 @@ func main() {
 			return
 		case model.RunFailed:
 			fatal(fmt.Errorf("run %s failed", runID))
+		case model.RunCancelled:
+			fatal(fmt.Errorf("run %s was cancelled", runID))
 		}
 		select {
 		case <-ctx.Done():

@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useState } from 'react';
-import { getRun } from '../api.js';
-import { initialRun, runReducer } from '../run/runModel.js';
+import { cancelRun, getRun } from '../api.js';
+import { initialRun, isFinished, runReducer } from '../run/runModel.js';
 import { useRunEvents } from '../run/useRunEvents.js';
 import { taskLabel } from '../run/labels.js';
 import { workerColor } from '../run/workers.js';
@@ -43,7 +43,7 @@ export default function RunView({ runId, cluster }) {
 
   const selectedId = selected && run.tasks[selected] ? selected : run.rootId;
   const tasks = Object.values(run.tasks);
-  const finished = tasks.filter((task) => task.status === 'completed' || task.status === 'dead').length;
+  const finished = tasks.filter(isFinished).length;
 
   return (
     <section className="run">
@@ -62,9 +62,13 @@ export default function RunView({ runId, cluster }) {
             </span>
           </p>
         </div>
-        <span className={`connection connection-${connection}`} title={connectionHint[connection]}>
-          <span className="dot" /> {connectionText[connection]}
-        </span>
+        <div className="run-actions">
+          <span className={`connection connection-${connection}`} title={connectionHint[connection]}>
+            <span className="dot" /> {connectionText[connection]}
+          </span>
+          {/* Until the history has been read, "active" may only mean "not read yet". */}
+          {run.caughtUp && run.status === 'active' && <CancelButton runId={runId} />}
+        </div>
       </header>
 
       {run.workers.length > 0 && (
@@ -85,5 +89,51 @@ export default function RunView({ runId, cluster }) {
         <TaskDetail task={run.tasks[selectedId]} isRoot={selectedId === run.rootId} answer={answer} />
       </div>
     </section>
+  );
+}
+
+// CancelButton asks twice, like the kill button, and an unanswered second ask
+// lapses. Success needs no handling here: the run_cancelled event arrives on
+// the stream like any other change and takes the button away.
+function CancelButton({ runId }) {
+  const [confirming, setConfirming] = useState(false);
+  const [sent, setSent] = useState(false);
+  const [failure, setFailure] = useState('');
+
+  useEffect(() => {
+    if (!confirming) return undefined;
+    const timer = setTimeout(() => setConfirming(false), 3000);
+    return () => clearTimeout(timer);
+  }, [confirming]);
+
+  const cancel = async () => {
+    if (!confirming) {
+      setConfirming(true);
+      setFailure('');
+      return;
+    }
+    setConfirming(false);
+    setSent(true);
+    try {
+      await cancelRun(runId);
+    } catch (err) {
+      setSent(false);
+      setFailure(err.message);
+    }
+  };
+
+  return (
+    <div className="cancel-run">
+      <button
+        type="button"
+        className={`cancel-button${confirming ? ' cancel-button-confirm' : ''}`}
+        onClick={cancel}
+        disabled={sent}
+        title="Stops every task in this run. Work already done, such as files written or messages sent, stays done."
+      >
+        {sent ? 'Cancelling…' : confirming ? 'Click again to cancel' : 'Cancel run'}
+      </button>
+      {failure && <p className="cancel-error">{failure}</p>}
+    </div>
   );
 }

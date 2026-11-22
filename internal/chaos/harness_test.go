@@ -461,7 +461,7 @@ func (h *harness) awaitFinished(runID string, timeout time.Duration) string {
 	for {
 		var status string
 		require.NoError(h.t, h.db.QueryRow(h.ctx, `SELECT status FROM runs WHERE id = $1`, runID).Scan(&status))
-		if status == "completed" || status == "failed" {
+		if status == "completed" || status == "failed" || status == "cancelled" {
 			return status
 		}
 		if time.Since(lastOrphanCheck) >= time.Second {
