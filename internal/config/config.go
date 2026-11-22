@@ -55,6 +55,11 @@ type Config struct {
 
 	// HTTP
 	HTTPAddr string
+
+	// DevControls turns on endpoints that let anyone who can reach the
+	// coordinator kill workers. There is no authentication, so it is off
+	// unless DEV_CONTROLS=true, and is meant for local demos only.
+	DevControls bool
 }
 
 // SemLimit returns the concurrent model-call permit count for a tier.
@@ -103,6 +108,8 @@ func Load() (Config, error) {
 		EstTokensPerTask: num("EST_TOKENS_PER_TASK", 8000),
 
 		HTTPAddr: env("HTTP_ADDR", ":8080"),
+
+		DevControls: env("DEV_CONTROLS", "") == "true",
 	}
 	if err := c.validate(); err != nil {
 		return Config{}, err

@@ -100,6 +100,54 @@ func TestClusterHandlerReportsQueuesAndPermits(t *testing.T) {
 	require.NotContains(t, body, "unavailable")
 }
 
+type recordingController struct {
+	sent []model.WorkerCommand
+	err  error
+}
+
+func (r *recordingController) SendWorkerCommand(_ context.Context, command model.WorkerCommand) error {
+	r.sent = append(r.sent, command)
+	return r.err
+}
+
+func kill(t *testing.T, cluster Cluster, id string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(http.MethodPost, "/workers/"+id+"/kill", nil)
+	request.SetPathValue("id", id)
+	response := httptest.NewRecorder()
+	cluster.KillHandler().ServeHTTP(response, request)
+	return response
+}
+
+func TestKillHandlerSendsTheCommandToALiveWorker(t *testing.T) {
+	controller := &recordingController{}
+	cluster := Cluster{Heartbeat: time.Second, Control: controller, Workers: fakeWorkers{items: []model.Worker{
+		{ID: "worker-1", LastHeartbeat: time.Now()},
+		{ID: "gone", LastHeartbeat: time.Now().Add(-time.Hour)},
+	}}}
+
+	require.Equal(t, http.StatusAccepted, kill(t, cluster, "worker-1").Code)
+	require.Equal(t, []model.WorkerCommand{{WorkerID: "worker-1", Action: model.CommandKill}}, controller.sent)
+
+	require.Equal(t, http.StatusNotFound, kill(t, cluster, "nobody").Code)
+	require.Equal(t, http.StatusConflict, kill(t, cluster, "gone").Code, "already dead: nothing to kill")
+	require.Len(t, controller.sent, 1, "only the live worker was sent a command")
+
+	controller.err = errors.New("database down")
+	require.Equal(t, http.StatusServiceUnavailable, kill(t, cluster, "worker-1").Code)
+}
+
+func TestKillHandlerIsOffWithoutDevControls(t *testing.T) {
+	cluster := Cluster{Heartbeat: time.Second, Workers: fakeWorkers{items: []model.Worker{{ID: "worker-1", LastHeartbeat: time.Now()}}}}
+	require.Equal(t, http.StatusNotFound, kill(t, cluster, "worker-1").Code)
+
+	_, body := getCluster(t, cluster)
+	require.JSONEq(t, `false`, string(body["dev_controls"]), "the UI hides the kill button")
+	cluster.Control = &recordingController{}
+	_, body = getCluster(t, cluster)
+	require.JSONEq(t, `true`, string(body["dev_controls"]))
+}
+
 // A backend that is down, or one that hangs, costs only its own section.
 func TestClusterHandlerDegradesOneSectionAtATime(t *testing.T) {
 	started := time.Now()

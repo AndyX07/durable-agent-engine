@@ -94,6 +94,10 @@ func main() {
 		Lease: cfg.Lease, HeartbeatInterval: cfg.Heartbeat, MaxChildren: cfg.MaxChildren, MaxDepth: cfg.MaxDepth,
 		MaxTurns: cfg.MaxTurns, InFlight: &inFlight, Slot: slot, Logger: log.Default(),
 	}
+	if cfg.DevControls {
+		go worker.ObeyCommands(ctx, db, cfg.WorkerID, os.Exit, log.Default())
+		log.Printf("DEV_CONTROLS is on: this worker can be killed from the web UI")
+	}
 	for _, tier := range cfg.WorkerTiers {
 		deliveries, err := queue.Consume("tasks." + tier)
 		if err != nil {

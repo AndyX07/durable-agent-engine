@@ -1,0 +1,34 @@
+# Demo settings, layered on docker-compose.yml:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d --build
+#
+# Short leases, so a killed worker's task is back in the queue within seconds
+# rather than a minute and a half, and DEV_CONTROLS, which puts a kill button
+# on each worker in the web UI. That endpoint has no authentication: keep this
+# file to a laptop.
+#
+# A killed worker exits 137, as SIGKILL would, and the base file's
+# `restart: on-failure` brings it back, the way an orchestrator would.
+#
+# The model is whatever deploy/.env says: DeepSeek when DEEPSEEK_API_KEY is
+# set, otherwise the scripted playbook model, which costs nothing.
+
+x-demo-env: &demo-env
+  LEASE_SECONDS: "10"
+  HEARTBEAT_SECONDS: "3"
+  STUCK_PENDING_SECONDS: "20"
+  SEM_TTL_SECONDS: "10"
+  REAPER_INTERVAL_SECONDS: "2"
+  DEV_CONTROLS: "true"
+
+services:
+  coordinator:
+    environment: *demo-env
+  worker-1:
+    environment: *demo-env
+  worker-2:
+    environment: *demo-env
+  worker-3:
+    environment: *demo-env
+  worker-4:
+    environment: *demo-env

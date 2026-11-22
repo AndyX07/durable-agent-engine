@@ -10,3 +10,5 @@ deploy/.env
 
 # build output
 bin/
+web/node_modules/
+web/dist/

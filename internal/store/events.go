@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/AndyX07/durable-agent-engine/internal/model"
+	"github.com/jackc/pgx/v5"
 )
 
 // RunEventsChannel is the LISTEN/NOTIFY channel that carries a run ID whenever
@@ -41,6 +42,11 @@ func (s *Store) EventsSince(ctx context.Context, runID string, fromSeq int64) ([
 // ctx ends; notifications sent while nobody listens are lost, so callers must
 // re-read history after ready fires on a reconnect.
 func (s *Store) ListenRunEvents(ctx context.Context, ready func(), notify func(runID string)) error {
+	return s.listen(ctx, RunEventsChannel, ready, notify)
+}
+
+// listen holds a LISTEN on channel and calls notify with each payload.
+func (s *Store) listen(ctx context.Context, channel string, ready func(), notify func(string)) error {
 	pooled, err := s.pool.Acquire(ctx)
 	if err != nil {
 		return err
@@ -53,7 +59,7 @@ func (s *Store) ListenRunEvents(ctx context.Context, ready func(), notify func(r
 		defer cancel()
 		_ = conn.Close(closeCtx)
 	}()
-	if _, err := conn.Exec(ctx, "LISTEN "+RunEventsChannel); err != nil {
+	if _, err := conn.Exec(ctx, "LISTEN "+pgx.Identifier{channel}.Sanitize()); err != nil {
 		return err
 	}
 	ready()

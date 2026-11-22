@@ -51,6 +51,11 @@ func main() {
 		cluster.Permits = permits
 	}
 	mux := http.NewServeMux()
+	if cfg.DevControls {
+		cluster.Control = db
+		mux.Handle("POST /workers/{id}/kill", cluster.KillHandler())
+		log.Printf("DEV_CONTROLS is on: anyone who can reach this port can kill workers")
+	}
 	mux.Handle("GET /cluster", coord.ClusterHandler(cluster))
 	mux.Handle("GET /runs", coord.RunListHandler(db))
 	mux.Handle("POST /runs", coord.RunsHandler(db, cfg.RunTokenBudget))
