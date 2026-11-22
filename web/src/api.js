@@ -29,6 +29,12 @@ export async function getCluster(signal) {
   return read(await fetch('/cluster', { signal }));
 }
 
+// getEffects reads the run's side-effect ledger: one row per tool call.
+export async function getEffects(runId, signal) {
+  const body = await read(await fetch(`/runs/${encodeURIComponent(runId)}/effects`, { signal }));
+  return body.effects ?? [];
+}
+
 // cancelRun stops a run. Once it returns the run is cancelled; workers still
 // running its tasks let go of them at their next heartbeat.
 export async function cancelRun(runId) {

@@ -2,12 +2,14 @@ import { useEffect, useReducer, useState } from 'react';
 import { cancelRun, getRun } from '../api.js';
 import { initialRun, isFinished, runReducer } from '../run/runModel.js';
 import { useRunEvents } from '../run/useRunEvents.js';
+import { useEffects } from '../run/useEffects.js';
 import { taskLabel } from '../run/labels.js';
 import { workerColor } from '../run/workers.js';
 import { count, statusText } from '../format.js';
 import TaskTree from './TaskTree.jsx';
 import TaskDetail from './TaskDetail.jsx';
 import ClusterPanel from '../cluster/ClusterPanel.jsx';
+import EffectsPanel from './EffectsPanel.jsx';
 
 const connectionText = {
   connecting: 'Connecting',
@@ -30,6 +32,7 @@ export default function RunView({ runId, cluster }) {
   const connection = useRunEvents(runId, dispatch);
   const [selected, setSelected] = useState(null);
   const [answer, setAnswer] = useState('');
+  const ledger = useEffects(runId, run.lastSeq, run.status === 'active');
 
   // The final answer is not in the event log; read it once the run is over.
   useEffect(() => {
@@ -88,6 +91,7 @@ export default function RunView({ runId, cluster }) {
         <TaskTree run={run} selectedId={selectedId} onSelect={setSelected} />
         <TaskDetail task={run.tasks[selectedId]} isRoot={selectedId === run.rootId} answer={answer} />
       </div>
+      <EffectsPanel {...ledger} tasks={run.tasks} onSelectTask={setSelected} />
     </section>
   );
 }

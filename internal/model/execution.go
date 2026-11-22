@@ -149,6 +149,26 @@ type ToolClaim struct {
 	Owner    string
 }
 
+// Effect is one row of the side-effect ledger as GET /runs/{id}/effects
+// reports it: one tool call, however many times its task was claimed.
+type Effect struct {
+	TaskID string `json:"task_id"`
+	Step   int    `json:"step"`
+	Tool   string `json:"tool"`
+	// Target is the file or message the call acted on, when the journal still
+	// holds its arguments.
+	Target    string    `json:"target,omitempty"`
+	Worker    string    `json:"worker"` // whose claim it is now
+	ClaimedAt time.Time `json:"claimed_at"`
+	Done      bool      `json:"done"` // its result is recorded
+	// TakenOver means its first owner was presumed dead and another worker
+	// ran it again, which the ledger allows only for a tool safe to repeat.
+	TakenOver bool `json:"taken_over"`
+	// Stale means unresolved for longer than a live call can take, so its
+	// owner is presumed dead and whether it ran is unknown.
+	Stale bool `json:"stale"`
+}
+
 type OutboxRow struct {
 	ID         int64
 	RoutingKey string

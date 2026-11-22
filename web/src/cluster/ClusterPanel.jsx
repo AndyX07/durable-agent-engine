@@ -151,7 +151,12 @@ function WorkerCard({ worker, canKill, onKilled, runId, tasks, onSelectTask }) {
       {failure && <p className="worker-note worker-error">{failure}</p>}
 
       {canKill && worker.alive && (
-        <button type="button" className={`kill${confirming ? ' kill-confirm' : ''}`} onClick={kill}>
+        <button
+          type="button"
+          className={`kill${confirming ? ' kill-confirm' : ''}`}
+          onClick={kill}
+          aria-label={confirming ? `Click again to kill ${worker.id}` : `Kill ${worker.id}`}
+        >
           {confirming ? 'Click again to kill' : 'Kill'}
         </button>
       )}

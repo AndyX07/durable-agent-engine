@@ -1016,6 +1016,149 @@ button:focus-visible {
 
 /* Narrow screens: stack everything and let the page scroll. */
 
+/* Side-effect ledger */
+
+.effects {
+  flex-shrink: 0;
+  max-height: 32vh;
+  overflow-y: auto;
+  padding: 10px 20px 14px;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.effects-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.effects-head::-webkit-details-marker {
+  display: none;
+}
+
+.effects-head::before {
+  content: '▸';
+  color: var(--muted);
+  font-size: 11px;
+  transition: transform 0.15s;
+}
+
+.effects[open] > .effects-head::before {
+  transform: rotate(90deg);
+}
+
+.effects-head h2 {
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.effects-sub,
+.effects-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.effects-hint {
+  margin-top: 4px;
+}
+
+.effects-error {
+  margin-top: 6px;
+  color: var(--dead);
+  font-size: 12px;
+}
+
+.effects-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.effect {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1.4fr) minmax(0, 1fr) auto auto 9em;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 5px 0;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.effect:first-child {
+  border-top: 0;
+}
+
+.effect-what {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.effect-what code {
+  font-size: 12px;
+}
+
+.effect-target {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.effect-task {
+  min-width: 0;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.effect-step,
+.effect-worker {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.effect-worker {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.effect-state {
+  font-size: 12px;
+  font-weight: 600;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.effect-done .effect-state {
+  color: var(--ok);
+}
+
+.effect-taken-over .effect-state,
+.effect-taken-over .status-icon {
+  color: var(--warn);
+}
+
+.effect-in-progress .effect-state {
+  color: var(--accent);
+}
+
+.effect-unknown .effect-state,
+.status-icon.unknown {
+  color: var(--bad);
+}
+
+.effect-note {
+  grid-column: 2 / -1;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 @media (max-width: 900px) {
   .app {
     grid-template-columns: minmax(0, 1fr);
@@ -1085,5 +1228,30 @@ button:focus-visible {
     border-left: 0;
     border-top: 1px solid var(--border);
     overflow: visible;
+  }
+
+  .effects {
+    max-height: none;
+    overflow: visible;
+    padding: 10px 16px 14px;
+  }
+
+  .effect {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 10px;
+  }
+
+  /* The call on the first line beside its icon; where and by whom below it. */
+  .effect-what {
+    flex: 1 1 calc(100% - 26px);
+  }
+
+  .effect-task {
+    margin-left: 26px;
+  }
+
+  .effect-note {
+    flex-basis: 100%;
   }
 }

@@ -138,7 +138,7 @@ func effectCall() llm.ToolCall {
 }
 
 func keyFor(seq int, call llm.ToolCall) string {
-	return Key(task.RunID, task.ID, seq, call.Name, canonicalArguments(call.Arguments))
+	return Key(task.RunID, task.ID, seq, call.Name, journal.CanonicalArguments(call.Arguments))
 }
 
 func TestRunExecutesOnceAndRecordsTheResult(t *testing.T) {
@@ -263,16 +263,16 @@ func TestRunStopsWaitingWhenTheTaskIsCancelled(t *testing.T) {
 }
 
 func TestKeyCoversPositionAndContent(t *testing.T) {
-	base := Key("run", "task", 3, "write_file", canonicalArguments(`{"path":"a.md","content":"x"}`))
-	require.Equal(t, base, Key("run", "task", 3, "write_file", canonicalArguments(`{ "content": "x", "path": "a.md" }`)),
+	base := Key("run", "task", 3, "write_file", journal.CanonicalArguments(`{"path":"a.md","content":"x"}`))
+	require.Equal(t, base, Key("run", "task", 3, "write_file", journal.CanonicalArguments(`{ "content": "x", "path": "a.md" }`)),
 		"formatting and key order do not change the key")
-	require.NotEqual(t, base, Key("run", "task", 4, "write_file", canonicalArguments(`{"path":"a.md","content":"x"}`)))
-	require.NotEqual(t, base, Key("run", "task", 3, "write_file", canonicalArguments(`{"path":"b.md","content":"x"}`)),
+	require.NotEqual(t, base, Key("run", "task", 4, "write_file", journal.CanonicalArguments(`{"path":"a.md","content":"x"}`)))
+	require.NotEqual(t, base, Key("run", "task", 3, "write_file", journal.CanonicalArguments(`{"path":"b.md","content":"x"}`)),
 		"after truncation the same step can hold a different call")
-	require.NotEqual(t, base, Key("run", "task", 3, "read_file", canonicalArguments(`{"path":"a.md","content":"x"}`)))
-	require.NotEqual(t, base, Key("run", "other", 3, "write_file", canonicalArguments(`{"path":"a.md","content":"x"}`)))
-	require.Equal(t, []byte(`{"path":`), canonicalArguments(`{"path":`), "invalid JSON is used as written")
-	require.Equal(t, journal.Hash(canonicalArguments(`{"b":1,"a":2}`)), journal.Hash([]byte(`{"a":2,"b":1}`)))
+	require.NotEqual(t, base, Key("run", "task", 3, "read_file", journal.CanonicalArguments(`{"path":"a.md","content":"x"}`)))
+	require.NotEqual(t, base, Key("run", "other", 3, "write_file", journal.CanonicalArguments(`{"path":"a.md","content":"x"}`)))
+	require.Equal(t, []byte(`{"path":`), journal.CanonicalArguments(`{"path":`), "invalid JSON is used as written")
+	require.Equal(t, journal.Hash(journal.CanonicalArguments(`{"b":1,"a":2}`)), journal.Hash([]byte(`{"a":2,"b":1}`)))
 }
 
 func TestRunReleasesANonIdempotentClaimWhenNothingWasSent(t *testing.T) {

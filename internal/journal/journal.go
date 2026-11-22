@@ -119,6 +119,18 @@ func (j *Journal) Step(ctx context.Context, seq int, kind model.Kind, request an
 	return append(json.RawMessage(nil), stored...), false, nil
 }
 
+// CanonicalArguments normalises a tool call's JSON arguments so formatting
+// differences do not change what identifies the call. Arguments that are not
+// valid JSON are used as written.
+func CanonicalArguments(arguments string) []byte {
+	if json.Valid([]byte(arguments)) {
+		if canonical, err := CanonicalBytes(json.RawMessage(arguments)); err == nil {
+			return canonical
+		}
+	}
+	return []byte(arguments)
+}
+
 func Hash(canonical []byte) string {
 	sum := sha256.Sum256(canonical)
 	return fmt.Sprintf("%x", sum[:])

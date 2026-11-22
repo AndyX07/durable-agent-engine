@@ -51,7 +51,7 @@ func (r Runner) Run(ctx context.Context, task *model.Task, seq int, call llm.Too
 		// Nothing runs, so there is no effect to protect and no claim.
 		return tools.ErrorResult(fmt.Sprintf("unknown tool %q", call.Name)), nil
 	}
-	canonical := canonicalArguments(call.Arguments)
+	canonical := journal.CanonicalArguments(call.Arguments)
 	claim := model.ToolClaim{
 		Key:      Key(task.RunID, task.ID, seq, call.Name, canonical),
 		RunID:    task.RunID,
@@ -141,17 +141,6 @@ func Key(runID, taskID string, seq int, name string, canonicalArguments []byte) 
 	fmt.Fprintf(sum, "%s|%s|%d|%s|", runID, taskID, seq, name)
 	sum.Write(canonicalArguments)
 	return hex.EncodeToString(sum.Sum(nil))
-}
-
-// canonicalArguments normalises JSON arguments so formatting differences do
-// not change the key. Arguments that are not valid JSON are used as written.
-func canonicalArguments(arguments string) []byte {
-	if json.Valid([]byte(arguments)) {
-		if canonical, err := journal.CanonicalBytes(json.RawMessage(arguments)); err == nil {
-			return canonical
-		}
-	}
-	return []byte(arguments)
 }
 
 func (r Runner) pollInterval() time.Duration {

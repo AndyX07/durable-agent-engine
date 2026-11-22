@@ -7,6 +7,11 @@
 # on each worker in the web UI. That endpoint has no authentication: keep this
 # file to a laptop.
 #
+# Tool calls get a short timeout too, and with it a short wait before a claim
+# whose worker died mid-call is presumed abandoned (it must stay longer than
+# the timeout), so the side-effect panel shows a call being taken over in
+# seconds rather than two minutes.
+#
 # A killed worker exits 137, as SIGKILL would, and the base file's
 # `restart: on-failure` brings it back, the way an orchestrator would.
 #
@@ -19,6 +24,8 @@ x-demo-env: &demo-env
   STUCK_PENDING_SECONDS: "20"
   SEM_TTL_SECONDS: "10"
   REAPER_INTERVAL_SECONDS: "2"
+  TOOL_TIMEOUT_SECONDS: "10"
+  CLAIM_RECLAIM_SECONDS: "15"
   DEV_CONTROLS: "true"
 
 services:

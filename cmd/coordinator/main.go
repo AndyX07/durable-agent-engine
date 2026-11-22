@@ -61,6 +61,7 @@ func main() {
 	mux.Handle("POST /runs", coord.RunsHandler(db, cfg.RunTokenBudget))
 	mux.Handle("GET /runs/{id}", coord.RunHandler(db))
 	mux.Handle("POST /runs/{id}/cancel", coord.CancelHandler(db, cfg.EstTokensPerTask))
+	mux.Handle("GET /runs/{id}/effects", coord.EffectsHandler(db, cfg.ClaimReclaim))
 	mux.Handle("GET /runs/{id}/events", gateway.EventsHandler())
 	mux.Handle("GET /metrics", coord.MetricsHandler(db))
 	mux.Handle("POST /tasks/{id}/replay", coord.TaskReplayHandler(db))
