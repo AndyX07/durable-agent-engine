@@ -25,12 +25,13 @@ type Playbook struct {
 }
 
 // PlaybookTurn is one model response. Sleep makes the model take that long
-// (a Go duration) before answering, as a slow call would, streaming Stream
-// token chunks along the way if set. Fail makes the call
-// return an error, every time it is reached; otherwise Spawn, then Tools, then
-// Result decide it.
+// (a Go duration) before answering, as a slow call would. Along the way it
+// streams Say word by word if set, or else Stream numbered filler chunks.
+// Fail makes the call return an error, every time it is reached; otherwise
+// Spawn, then Tools, then Result decide it.
 type PlaybookTurn struct {
 	Sleep  string          `json:"sleep,omitempty"`
+	Say    string          `json:"say,omitempty"`
 	Stream int             `json:"stream,omitempty"`
 	Tools  []PlaybookCall  `json:"tools,omitempty"`
 	Spawn  []PlaybookChild `json:"spawn,omitempty"`
@@ -109,17 +110,27 @@ func (m PlaybookModel) Step(ctx context.Context, _, runID string, messages []Mes
 		if err != nil {
 			return Step{}, fmt.Errorf("playbook turn %d: sleep: %w", turn, err)
 		}
-		// Stream spreads that many token chunks evenly over the sleep, as a
-		// model writing a long answer would; otherwise the time just passes.
-		chunks := max(current.Stream, 1)
-		for i := range chunks {
+		// The chunks are spread evenly over the sleep, as a model writing a
+		// long answer would send them; with none, the time just passes.
+		var chunks []string
+		if current.Say != "" {
+			for _, word := range strings.Fields(current.Say) {
+				chunks = append(chunks, word+" ")
+			}
+		} else {
+			for i := range current.Stream {
+				chunks = append(chunks, fmt.Sprintf("chunk %d ", i))
+			}
+		}
+		steps := max(len(chunks), 1)
+		for i := range steps {
 			select {
 			case <-ctx.Done():
 				return Step{}, ctx.Err()
-			case <-time.After(pause / time.Duration(chunks)):
+			case <-time.After(pause / time.Duration(steps)):
 			}
-			if current.Stream > 0 && onToken != nil {
-				onToken(fmt.Sprintf("chunk %d ", i))
+			if i < len(chunks) && onToken != nil {
+				onToken(chunks[i])
 			}
 		}
 	}

@@ -110,3 +110,12 @@ func TestPlaybookStreamsChunksAcrossTheSleep(t *testing.T) {
 	require.Len(t, chunks, 4, "three chunks while thinking, then the answer")
 	require.Less(t, chunks[0], chunks[2], "the chunks arrive over time, not all at once")
 }
+
+func TestPlaybookSaysItsTextWordByWord(t *testing.T) {
+	playbook := Playbook{Turns: []PlaybookTurn{{Sleep: "30ms", Say: "Reading the  sources.", Stream: 9, Result: "done"}}}
+	var said []string
+	_, err := PlaybookModel{}.Step(context.Background(), "pro", "run", []Message{{Role: RoleUser, Content: playbook.Prompt()}}, nil,
+		func(chunk string) { said = append(said, chunk) })
+	require.NoError(t, err)
+	require.Equal(t, []string{"Reading ", "the ", "sources. "}, said[:3], "the text, not filler: Say wins over Stream")
+}
