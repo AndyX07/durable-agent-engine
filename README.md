@@ -24,7 +24,6 @@ prior art" task:
 You give it a goal. A worker runs an agent loop against DeepSeek, and on each turn the model
 can answer, call a tool (write a file, send a notification), or spawn subtasks. Subtasks go to
 other workers, and when they've all finished the parent picks up again with their results.
-Tasks can nest up to four levels deep.
 
 It's built with Go, Postgres, RabbitMQ and Redis, plus a small React page for watching runs
 live and killing workers.
@@ -85,32 +84,43 @@ heartbeat, the same way a worker that lost its lease does.
 Requirements: Docker, Go 1.25 and Node 24.
 
 ```sh
-cp deploy/.env.example deploy/.env
+cp deploy/.env.example deploy/.env    # then set DEEPSEEK_API_KEY in it
 
 cd deploy
-docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d --build
+docker compose up -d --build
 
 cd ../web
 npm ci
 npm run dev      # http://localhost:5173
 ```
 
-Then submit a scripted run from the repo root:
+Type a goal into the New run box on the page and press Start run, or submit one from the
+terminal, which waits for the run to finish and prints its answer:
+
+```sh
+go run ./cmd/agentctl run "Compare three approaches to rate limiting and recommend one"
+```
+
+### Running a demo run
+
+A demo run shows a task surviving its worker being killed, and needs no model key. Empty
+`DEEPSEEK_API_KEY` in `deploy/.env`, then start the stack with the demo file, which adds a Kill
+button for each worker and shortens leases to 10 seconds:
+
+```sh
+cd deploy
+docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d --build
+```
+
+Submit the scripted run from the repo root, then open it on the page:
 
 ```sh
 scripts/demo-run.sh            # .\scripts\demo-run.ps1 on Windows
 SCALE=3 scripts/demo-run.sh    # slower turns, so there's time to kill a worker
 ```
 
-Open the run on the page and press Kill on a worker that's holding a subtask. Its task moves
-to another worker when the lease runs out (10 seconds in the demo setup), and Docker restarts
-the worker you killed.
-
-With a DeepSeek key set, real goals work too, and spend tokens:
-
-```sh
-go run ./cmd/agentctl run "Compare three approaches to rate limiting and recommend one"
-```
+Press Kill on a worker that's holding a task. The task moves to another worker when the lease
+runs out, and Docker restarts the worker you killed.
 
 The main endpoints:
 
@@ -122,7 +132,6 @@ The main endpoints:
 | `GET /runs/{id}/effects` | List the run's tool calls from the ledger |
 | `POST /runs/{id}/cancel` | Cancel a run |
 
-The rest are listed in `cmd/coordinator/main.go`.
 
 ## Tests
 
