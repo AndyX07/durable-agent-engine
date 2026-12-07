@@ -111,4 +111,9 @@ func TestEventsCarryWhatTheRunViewDraws(t *testing.T) {
 	require.Equal(t, []any{childID, 0.0}, []any{started[1]["task_id"], started[1]["journaled_steps"]})
 	require.Equal(t, []any{rootID, "worker-c", 2.0}, []any{started[2]["task_id"], started[2]["worker_id"], started[2]["journaled_steps"]},
 		"the parent resumes with its model call and the filled-in spawn")
+
+	completed := payloads["task_completed"]
+	require.Len(t, completed, 1)
+	require.Equal(t, []any{childID, "done"}, []any{completed[0]["task_id"], completed[0]["result"]},
+		"a child's answer is in the log, so a page rebuilt from it can show it")
 }

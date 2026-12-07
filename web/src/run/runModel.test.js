@@ -90,6 +90,19 @@ describe('the run fold', () => {
     expect(run.tasks.b).toBeUndefined();
   });
 
+  it("keeps every task's answer from the log, so a reload still shows it", () => {
+    const events = [
+      ['task_started', { task_id: 'a', worker_id: 'worker-2', attempt: 0, journaled_steps: 0 }],
+      ['task_completed', { task_id: 'a', attempt: 0, tokens: 5, result: 'The notes say three things.' }],
+    ];
+    // A reload is the same fold over the same log, from an empty page.
+    const reloaded = fold(events, spawnedRun());
+    expect(reloaded.tasks.a.result).toBe('The notes say three things.');
+
+    const replayed = fold([['task_replayed', { task_id: 'a' }]], reloaded);
+    expect(replayed.tasks.a.result).toBe('', 'starting over by hand clears the old answer');
+  });
+
   it('cancels every unfinished task with the run, children first', () => {
     const run = fold(
       [

@@ -376,7 +376,12 @@ func (s *Store) ApplyCompleted(ctx context.Context, outcome model.Outcome, estim
 	if err := reconcileBudget(ctx, tx, transition.runID, outcome.Usage.Total(), reservedEstimate(transition, estimate)); err != nil {
 		return false, err
 	}
-	if err := appendEvent(ctx, tx, transition.runID, "task_completed", map[string]any{"task_id": outcome.TaskID, "attempt": outcome.Attempt, "tokens": outcome.Usage.Total()}); err != nil {
+	// The answer goes in the event as well as the row, so a page rebuilt from
+	// the event log after a refresh still has every task's answer. The text a
+	// task streamed on the way there is never stored, so this is all it keeps.
+	if err := appendEvent(ctx, tx, transition.runID, "task_completed", map[string]any{
+		"task_id": outcome.TaskID, "attempt": outcome.Attempt, "tokens": outcome.Usage.Total(), "result": outcome.Result,
+	}); err != nil {
 		return false, err
 	}
 	if transition.parentID == nil {

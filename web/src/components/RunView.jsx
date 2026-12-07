@@ -34,15 +34,18 @@ export default function RunView({ runId, cluster }) {
   const [answer, setAnswer] = useState('');
   const ledger = useEffects(runId, run.lastSeq, run.status === 'active');
 
-  // The final answer is not in the event log; read it once the run is over.
+  // Every answer comes with its task_completed event. Runs finished before
+  // events carried answers have none in their log, so for those the root's
+  // answer is read once the run is over.
+  const rootHasAnswer = Boolean(run.tasks[run.rootId]?.result);
   useEffect(() => {
-    if (run.status === 'active') return undefined;
+    if (run.status === 'active' || rootHasAnswer) return undefined;
     const controller = new AbortController();
     getRun(runId, controller.signal)
       .then((view) => setAnswer(view.result ?? ''))
       .catch(() => {});
     return () => controller.abort();
-  }, [runId, run.status]);
+  }, [runId, run.status, rootHasAnswer]);
 
   const selectedId = selected && run.tasks[selected] ? selected : run.rootId;
   const tasks = Object.values(run.tasks);

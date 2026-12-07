@@ -32,6 +32,7 @@ function blankTask(id) {
     tokens: 0,
     tools: 0,
     error: '',
+    result: '', // its answer, from task_completed; unlike streamed text, it survives a reload
     // Joined partway through the current turn: the start of its text was
     // streamed before this page was listening, and chunks are never replayed.
     midTurn: false,
@@ -128,6 +129,7 @@ export function applyEvent(state, event) {
       return update(next, id, (task) => ({
         ...settle(task, p),
         status: 'completed',
+        result: p.result ?? task.result, // events written before answers were logged have none
         timeline: [...task.timeline, { kind: 'completed' }],
       }));
 
@@ -163,6 +165,7 @@ export function applyEvent(state, event) {
         journaledSteps: 0,
         children: [],
         error: '',
+        result: '',
         midTurn: false,
         timeline: [...task.timeline, { kind: 'replayed' }],
       }));

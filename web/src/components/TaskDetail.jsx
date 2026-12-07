@@ -18,6 +18,7 @@ export default function TaskDetail({ task, isRoot, answer }) {
 
   if (!task) return <aside className="detail detail-empty">Select a task to see what happened to it.</aside>;
   const color = workerColor(task.workerId);
+  const shownAnswer = task.result || (isRoot ? answer : '');
 
   return (
     <aside className="detail" aria-label="Task details">
@@ -56,10 +57,10 @@ export default function TaskDetail({ task, isRoot, answer }) {
       </dl>
 
       {task.error && <p className="detail-error">{task.error}</p>}
-      {isRoot && answer && (
+      {shownAnswer && (
         <section className="answer">
           <h3>Answer</h3>
-          <p>{answer}</p>
+          <p>{shownAnswer}</p>
         </section>
       )}
 
