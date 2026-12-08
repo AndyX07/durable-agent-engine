@@ -32,6 +32,20 @@ export function queueRows(queues) {
     .map((name) => ({ name, label: QUEUE_NAMES[name], dead: name.endsWith('.dead'), ...queues[name] }));
 }
 
+// queueSummary boils the queues down to what the cluster bar shows: tasks
+// waiting for a worker, outcomes waiting for the coordinator, and dead
+// letters. detail lists every queue, for a tooltip.
+export function queueSummary(queues) {
+  const rows = queueRows(queues);
+  const total = (keep) => rows.filter(keep).reduce((sum, queue) => sum + queue.ready, 0);
+  return {
+    waiting: total((queue) => queue.name.startsWith('tasks.') && !queue.dead),
+    outcomes: total((queue) => queue.name === 'results'),
+    dead: total((queue) => queue.dead),
+    detail: rows.map((queue) => `${queue.label}: ${queue.ready}`).join('\n'),
+  };
+}
+
 export function silence(lastHeartbeat, now = Date.now()) {
   const seconds = Math.max(0, Math.round((now - new Date(lastHeartbeat).getTime()) / 1000));
   if (seconds < 60) return `${seconds}s`;

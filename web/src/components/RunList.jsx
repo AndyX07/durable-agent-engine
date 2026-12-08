@@ -45,12 +45,12 @@ export default function RunList({ selectedId, onSelect, refreshKey }) {
               className={`run-item${run.id === selectedId ? ' run-item-selected' : ''}`}
               onClick={() => onSelect(run.id)}
               aria-current={run.id === selectedId ? 'page' : undefined}
+              title={`${statusText[run.status]} · ${taskLabel(run.goal)}`}
             >
+              <span className={`status-dot status-dot-${run.status}`} aria-hidden="true" />
+              <span className="sr-only">{statusText[run.status]}: </span>
               <span className="run-item-goal">{taskLabel(run.goal)}</span>
-              <span className="run-item-meta">
-                <span className={`pill pill-${run.status}`}>{statusText[run.status]}</span>
-                <span>{ago(run.submitted_at)}</span>
-              </span>
+              <span className="run-item-when">{ago(run.submitted_at)}</span>
             </button>
           </li>
         ))}

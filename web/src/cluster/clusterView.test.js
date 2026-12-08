@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { queueRows, silence, visibleWorkers } from './clusterView.js';
+import { queueRows, queueSummary, silence, visibleWorkers } from './clusterView.js';
 
 const now = Date.parse('2026-11-21T20:00:00Z');
 const ago = (seconds) => new Date(now - seconds * 1000).toISOString();
 
 describe('the cluster panel', () => {
-  it('shows live workers, recent losses and lease holders, and hides the long gone', () => {
+  it('shows live workers, recent losses and lease holders, and hides workers long offline', () => {
     const { shown, hidden } = visibleWorkers(
       [
         { id: 'live', alive: true, last_heartbeat: ago(2), tasks: [] },
@@ -34,5 +34,18 @@ describe('the cluster panel', () => {
     expect(silence(ago(4), now)).toBe('4s');
     expect(silence(ago(150), now)).toBe('3m');
     expect(silence(ago(7200), now)).toBe('2h');
+  });
+
+  it('sums the queues into waiting work, waiting outcomes and dead letters', () => {
+    const summary = queueSummary({
+      'tasks.flash': { ready: 3 },
+      'tasks.pro': { ready: 1 },
+      results: { ready: 2 },
+      'tasks.dead': { ready: 4 },
+      'results.dead': { ready: 1 },
+    });
+    expect(summary).toMatchObject({ waiting: 4, outcomes: 2, dead: 5 });
+    expect(summary.detail).toContain('dead tasks: 4');
+    expect(queueSummary(undefined)).toMatchObject({ waiting: 0, outcomes: 0, dead: 0 });
   });
 });

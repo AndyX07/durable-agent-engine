@@ -3,13 +3,15 @@ import { cancelRun, getRun } from '../api.js';
 import { initialRun, isFinished, runReducer } from '../run/runModel.js';
 import { useRunEvents } from '../run/useRunEvents.js';
 import { useEffects } from '../run/useEffects.js';
+import { useFiles } from '../run/useFiles.js';
+import { fileOf } from '../run/files.js';
 import { taskLabel } from '../run/labels.js';
-import { workerColor } from '../run/workers.js';
 import { count, statusText } from '../format.js';
 import TaskTree from './TaskTree.jsx';
 import TaskDetail from './TaskDetail.jsx';
 import ClusterPanel from '../cluster/ClusterPanel.jsx';
-import EffectsPanel from './EffectsPanel.jsx';
+import RunDrawer from './RunDrawer.jsx';
+import FileView from './FileView.jsx';
 
 const connectionText = {
   connecting: 'Connecting',
@@ -31,8 +33,16 @@ export default function RunView({ runId, cluster }) {
   const [run, dispatch] = useReducer(runReducer, runId, initialRun);
   const connection = useRunEvents(runId, dispatch);
   const [selected, setSelected] = useState(null);
+  const [openPath, setOpenPath] = useState(null); // a file shown in place of the task details
   const [answer, setAnswer] = useState('');
   const ledger = useEffects(runId, run.lastSeq, run.status === 'active');
+  const files = useFiles(runId, run.lastSeq);
+
+  // Picking a task, anywhere on the page, brings its details back.
+  const selectTask = (id) => {
+    setSelected(id);
+    setOpenPath(null);
+  };
 
   // Every answer comes with its task_completed event. Runs finished before
   // events carried answers have none in their log, so for those the root's
@@ -53,7 +63,7 @@ export default function RunView({ runId, cluster }) {
 
   return (
     <section className="run">
-      <ClusterPanel {...cluster} runId={runId} tasks={run.tasks} onSelectTask={setSelected} />
+      <ClusterPanel {...cluster} runId={runId} tasks={run.tasks} onSelectTask={selectTask} />
       <header className="run-head">
         <div className="run-title">
           <h1>{run.goal ? taskLabel(run.goal) : 'Loading run…'}</h1>
@@ -63,13 +73,13 @@ export default function RunView({ runId, cluster }) {
               {finished}/{count(tasks.length, 'task')} finished
             </span>
             <span>{count(run.tokens, 'token')}</span>
-            <span className="mono" title="Events applied: the cursor a reconnect resumes from">
-              event {run.lastSeq}
-            </span>
           </p>
         </div>
         <div className="run-actions">
-          <span className={`connection connection-${connection}`} title={connectionHint[connection]}>
+          <span
+            className={`connection connection-${connection}`}
+            title={`${connectionHint[connection]} ${run.lastSeq} events applied; a reconnect resumes after the last one.`}
+          >
             <span className="dot" /> {connectionText[connection]}
           </span>
           {/* Until the history has been read, "active" may only mean "not read yet". */}
@@ -77,24 +87,27 @@ export default function RunView({ runId, cluster }) {
         </div>
       </header>
 
-      {run.workers.length > 0 && (
-        <ul className="legend" aria-label="Workers in this run">
-          {run.workers.map((worker) => (
-            <li key={worker}>
-              <span className="swatch" style={{ background: workerColor(worker) }} /> {worker}
-            </li>
-          ))}
-          <li>
-            <span className="swatch swatch-unassigned" /> unassigned
-          </li>
-        </ul>
-      )}
-
       <div className="run-body">
-        <TaskTree run={run} selectedId={selectedId} onSelect={setSelected} />
-        <TaskDetail task={run.tasks[selectedId]} isRoot={selectedId === run.rootId} answer={answer} />
+        <TaskTree run={run} selectedId={selectedId} onSelect={selectTask} />
+        {openPath ? (
+          <FileView
+            runId={runId}
+            path={openPath}
+            file={fileOf(files.files, openPath)}
+            onClose={() => setOpenPath(null)}
+          />
+        ) : (
+          <TaskDetail task={run.tasks[selectedId]} isRoot={selectedId === run.rootId} answer={answer} />
+        )}
       </div>
-      <EffectsPanel {...ledger} tasks={run.tasks} onSelectTask={setSelected} />
+      <RunDrawer
+        ledger={ledger}
+        files={files}
+        tasks={run.tasks}
+        openPath={openPath}
+        onSelectTask={selectTask}
+        onOpenFile={setOpenPath}
+      />
     </section>
   );
 }

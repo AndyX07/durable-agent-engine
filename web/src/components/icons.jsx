@@ -71,6 +71,15 @@ export function JournalIcon() {
   );
 }
 
+export function FileIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true" className="file-icon">
+      <path d="M4 1.8h5.2L12.5 5v9.2H4z" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+      <path d="M9 2v3.3h3.3" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
 export function ToolIcon() {
   return (
     <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">

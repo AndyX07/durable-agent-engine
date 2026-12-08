@@ -62,6 +62,11 @@ func main() {
 	mux.Handle("GET /runs/{id}", coord.RunHandler(db))
 	mux.Handle("POST /runs/{id}/cancel", coord.CancelHandler(db, cfg.EstTokensPerTask))
 	mux.Handle("GET /runs/{id}/effects", coord.EffectsHandler(db, cfg.ClaimReclaim))
+	// The workers write a run's files; the coordinator only reads them, so in
+	// Compose it mounts the shared workspace read-only.
+	files := coord.RunFiles{Runs: db, Root: cfg.WorkspaceRoot}
+	mux.Handle("GET /runs/{id}/files", files.ListHandler())
+	mux.Handle("GET /runs/{id}/files/{path...}", files.FileHandler())
 	mux.Handle("GET /runs/{id}/events", gateway.EventsHandler())
 	mux.Handle("GET /metrics", coord.MetricsHandler(db))
 	mux.Handle("POST /tasks/{id}/replay", coord.TaskReplayHandler(db))

@@ -1,68 +1,51 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { isScripted, taskLabel } from '../run/labels.js';
 import { workerColor } from '../run/workers.js';
-import { statusText } from '../format.js';
+import { count, statusText } from '../format.js';
 import { JournalIcon, StatusIcon, ToolIcon } from './icons.jsx';
 
 export default function TaskDetail({ task, isRoot, answer }) {
+  const panel = useRef(null);
   const timelineEnd = useRef(null);
   const timelineLength = task?.timeline.length ?? 0;
   const lastText = task?.timeline.at(-1)?.text;
+  const running = task?.status === 'running';
 
-  // Keep streaming text in view, unless the reader has scrolled up.
+  // While a task runs, keep its newest text in view, unless the reader has
+  // scrolled up in the panel. A finished task opens at the top.
   useEffect(() => {
-    const end = timelineEnd.current;
-    const list = end?.parentElement;
-    if (list && list.scrollHeight - list.scrollTop - list.clientHeight < 80) end.scrollIntoView({ block: 'end' });
-  }, [timelineLength, lastText]);
+    const scroller = panel.current;
+    if (!running || !scroller) return;
+    if (scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 120) {
+      timelineEnd.current?.scrollIntoView({ block: 'end' });
+    }
+  }, [running, timelineLength, lastText]);
 
   if (!task) return <aside className="detail detail-empty">Select a task to see what happened to it.</aside>;
   const color = workerColor(task.workerId);
   const shownAnswer = task.result || (isRoot ? answer : '');
 
   return (
-    <aside className="detail" aria-label="Task details">
+    <aside className="detail" aria-label="Task details" ref={panel}>
       <header className="detail-head">
         <h2>
           <StatusIcon status={task.status} /> {taskLabel(task.prompt)}
         </h2>
-        <p className="detail-status">{statusText[task.status]}</p>
+        <p className="detail-status">
+          <span>{statusText[task.status]}</span>
+          {task.workerId && (
+            <span>
+              <span className="swatch" style={{ background: color }} /> {task.workerId}
+            </span>
+          )}
+          {task.attempt > 0 && <span>attempt {task.attempt + 1}</span>}
+          {task.tier && <span>{task.tier}</span>}
+          <span>{count(task.tokens, 'token')}</span>
+        </p>
       </header>
 
-      <dl className="facts">
-        <div>
-          <dt>Worker</dt>
-          <dd>
-            {task.workerId ? (
-              <>
-                <span className="swatch" style={{ background: color }} /> {task.workerId}
-              </>
-            ) : (
-              'none'
-            )}
-          </dd>
-        </div>
-        <div>
-          <dt>Attempt</dt>
-          <dd>{task.attempt + 1}</dd>
-        </div>
-        <div>
-          <dt>Tier</dt>
-          <dd>{task.tier || '—'}</dd>
-        </div>
-        <div>
-          <dt>Tokens</dt>
-          <dd>{task.tokens.toLocaleString()}</dd>
-        </div>
-      </dl>
-
       {task.error && <p className="detail-error">{task.error}</p>}
-      {shownAnswer && (
-        <section className="answer">
-          <h3>Answer</h3>
-          <p>{shownAnswer}</p>
-        </section>
-      )}
+      {shownAnswer && <Answer key={task.id} text={shownAnswer} />}
 
       <details className="prompt">
         <summary>{isScripted(task.prompt) ? 'Scripted prompt' : 'Prompt'}</summary>
@@ -78,6 +61,24 @@ export default function TaskDetail({ task, isRoot, answer }) {
         <li ref={timelineEnd} className="timeline-end" aria-hidden="true" />
       </ol>
     </aside>
+  );
+}
+
+// Answer shows a long answer's first lines, so the task's history below it
+// stays in view, and expands on request.
+function Answer({ text }) {
+  const [expanded, setExpanded] = useState(false);
+  const long = text.length > 480 || text.split('\n').length > 8;
+  return (
+    <section className="answer">
+      <h3>Answer</h3>
+      <p className={long && !expanded ? 'answer-clamped' : undefined}>{text}</p>
+      {long && (
+        <button type="button" className="answer-toggle" onClick={() => setExpanded(!expanded)}>
+          {expanded ? 'Show less' : 'Show all'}
+        </button>
+      )}
+    </section>
   );
 }
 
@@ -105,9 +106,11 @@ function TimelineEntry({ entry }) {
       );
     case 'missed':
       return (
-        <li className="tl tl-missed">
-          Joined mid-turn: this turn started streaming before the page was listening, and streamed text is never
-          replayed. Its text resumes at the next turn.
+        <li
+          className="tl tl-missed"
+          title="This turn started streaming before the page was listening, and streamed text is never replayed."
+        >
+          Joined mid-turn; its text resumes at the next turn.
         </li>
       );
     case 'spawned':

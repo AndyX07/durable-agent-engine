@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react';
 import { killWorker } from '../api.js';
 import { taskLabel } from '../run/labels.js';
 import { workerColor } from '../run/workers.js';
-import { queueRows, silence, visibleWorkers } from './clusterView.js';
+import { queueSummary, silence, visibleWorkers } from './clusterView.js';
 
-// ClusterPanel shows what the coordinator reports about the cluster: workers
-// and the tasks they hold, queue depths, and model-call permits. When the
-// coordinator runs with DEV_CONTROLS, each live worker gets a kill button.
+// ClusterPanel is one slim bar of what the coordinator reports about the
+// cluster: a chip per worker saying what it holds, then queue depth, dead
+// letters (only when there are any) and model-call permits. When the
+// coordinator runs with DEV_CONTROLS, each live worker's chip has a Kill button.
 //
 // tasks (the open run's tasks, if any) names the tasks it can, and onSelectTask
 // jumps to one of them in the tree.
@@ -15,14 +16,15 @@ export default function ClusterPanel({ cluster, error, refresh, runId, tasks, on
     return <section className="cluster cluster-loading">{error || 'Reading the cluster…'}</section>;
   }
   const { shown, hidden } = visibleWorkers(cluster.workers);
-  const queues = queueRows(cluster.queues);
   const unavailable = cluster.unavailable ?? {};
+  const queues = queueSummary(cluster.queues);
+  const permits = Object.entries(cluster.semaphores ?? {});
 
   return (
     <section className="cluster" aria-label="Cluster">
-      <div className="cluster-workers">
+      <ul className="cluster-workers" aria-label="Workers">
         {shown.map((worker) => (
-          <WorkerCard
+          <WorkerChip
             key={worker.id}
             worker={worker}
             canKill={cluster.dev_controls}
@@ -32,55 +34,51 @@ export default function ClusterPanel({ cluster, error, refresh, runId, tasks, on
             onSelectTask={onSelectTask}
           />
         ))}
-        {shown.length === 0 && <p className="muted">No workers have reported in.</p>}
+        {shown.length === 0 && <li className="muted">No workers have reported in.</li>}
         {hidden > 0 && (
-          <p className="cluster-hidden" title="Workers silent for over five minutes and holding nothing">
-            +{hidden} long gone
-          </p>
+          <li
+            className="cluster-hidden"
+            title={`${hidden} ${hidden === 1 ? 'worker has' : 'workers have'} not reported in for over five minutes and ${hidden === 1 ? 'holds' : 'hold'} no tasks, so ${hidden === 1 ? "it isn't" : "they aren't"} shown.`}
+          >
+            {hidden} offline
+          </li>
         )}
-      </div>
+      </ul>
 
-      <div className="cluster-side">
-        <div className="cluster-group">
-          <h3>Queues</h3>
-          {unavailable.queues ? (
-            <p className="cluster-down">RabbitMQ unreachable</p>
-          ) : (
-            <ul className="queues">
-              {queues.map((queue) => (
-                <li key={queue.name} className={queue.dead && queue.ready > 0 ? 'queue-dead' : ''} title={queue.name}>
-                  <span>{queue.label}</span>
-                  <strong>{queue.ready}</strong>
-                </li>
-              ))}
-            </ul>
-          )}
+      <dl className="cluster-stats">
+        <div title={unavailable.queues ? unavailable.queues : queues.detail}>
+          <dt>Queued</dt>
+          <dd className={unavailable.queues ? 'stat-down' : undefined}>
+            {unavailable.queues ? 'RabbitMQ unreachable' : queues.waiting}
+          </dd>
         </div>
-        <div className="cluster-group">
-          <h3>Model calls</h3>
-          {unavailable.semaphores ? (
-            <p className="cluster-down" title={unavailable.semaphores}>
-              Redis unreachable: workers limit locally
-            </p>
-          ) : (
-            Object.entries(cluster.semaphores ?? {}).map(([tier, usage]) => (
-              <div key={tier} className="permits" title={`${usage.held} of ${usage.limit} ${tier} permits in use`}>
-                <span>{tier}</span>
-                <meter min={0} max={usage.limit} value={usage.held} />
-                <span className="mono">
-                  {usage.held}/{usage.limit}
-                </span>
-              </div>
-            ))
-          )}
+        {!unavailable.queues && queues.outcomes > 0 && (
+          <div title="Outcomes waiting for the coordinator to apply them">
+            <dt>Outcomes</dt>
+            <dd>{queues.outcomes}</dd>
+          </div>
+        )}
+        {!unavailable.queues && queues.dead > 0 && (
+          <div className="stat-warn" title={`Messages set aside because they should never have existed:\n${queues.detail}`}>
+            <dt>Dead letters</dt>
+            <dd>{queues.dead}</dd>
+          </div>
+        )}
+        <div title="Model calls in progress, out of each tier's limit">
+          <dt>Model calls</dt>
+          <dd className={unavailable.semaphores ? 'stat-down' : undefined}>
+            {unavailable.semaphores
+              ? 'Redis unreachable'
+              : permits.map(([tier, usage]) => `${usage.held}/${usage.limit} ${tier}`).join(' · ')}
+          </dd>
         </div>
-        {error && <p className="cluster-down">{error}: showing the last answer</p>}
-      </div>
+      </dl>
+      {error && <p className="cluster-down">{error}: showing the last answer</p>}
     </section>
   );
 }
 
-function WorkerCard({ worker, canKill, onKilled, runId, tasks, onSelectTask }) {
+function WorkerChip({ worker, canKill, onKilled, runId, tasks, onSelectTask }) {
   const [confirming, setConfirming] = useState(false);
   const [killedAt, setKilledAt] = useState(0);
   const [failure, setFailure] = useState('');
@@ -114,42 +112,41 @@ function WorkerCard({ worker, canKill, onKilled, runId, tasks, onSelectTask }) {
     }
   };
 
+  const held = worker.tasks ?? [];
+  const first = held[0];
+  const known = first && first.run_id === runId ? tasks?.[first.task_id] : null;
+  const state = worker.alive ? '' : `silent ${silence(worker.last_heartbeat)}`;
+
   return (
-    <article className={`worker${worker.alive ? '' : ' worker-dead'}`} style={{ '--worker': workerColor(worker.id) }}>
-      <header className="worker-head">
-        <span className="worker-name">{worker.id}</span>
-        <span className={`worker-state ${worker.alive ? 'up' : 'down'}`}>
-          {worker.alive ? 'alive' : `silent ${silence(worker.last_heartbeat)}`}
+    <li
+      className={`chip${worker.alive ? '' : ' chip-dead'}`}
+      style={{ '--worker': workerColor(worker.id) }}
+      title={chipTitle(worker, held, killedAt)}
+    >
+      <span className="chip-dot" aria-hidden="true" />
+      <span className="chip-name">{worker.id}</span>
+      <span className="chip-doing">
+        {state && <span className="chip-state">{state}</span>}
+        {!first && <span className="muted">{worker.alive ? 'idle' : 'holds nothing'}</span>}
+        {first &&
+          (known ? (
+            <button type="button" className="link" onClick={() => onSelectTask?.(first.task_id)}>
+              {taskLabel(known.prompt)}
+            </button>
+          ) : (
+            <a className="link" href={`#/runs/${first.run_id}`}>
+              another run
+            </a>
+          ))}
+        {first?.attempt > 0 && <span className="badge badge-attempt">attempt {first.attempt + 1}</span>}
+        {held.length > 1 && <span className="muted">+{held.length - 1}</span>}
+      </span>
+      {killedAt > 0 && <span className="chip-note">kill sent</span>}
+      {failure && (
+        <span className="chip-note chip-error" title={failure}>
+          kill failed
         </span>
-      </header>
-
-      <ul className="worker-tasks">
-        {(worker.tasks ?? []).map((held) => {
-          const known = held.run_id === runId ? tasks?.[held.task_id] : null;
-          return (
-            <li key={held.task_id}>
-              {known ? (
-                <button type="button" className="link" onClick={() => onSelectTask?.(held.task_id)}>
-                  {taskLabel(known.prompt)}
-                </button>
-              ) : (
-                <a className="link" href={`#/runs/${held.run_id}`}>
-                  task in run {held.run_id.slice(0, 8)}
-                </a>
-              )}
-              {held.attempt > 0 && <span className="badge badge-attempt">attempt {held.attempt + 1}</span>}
-            </li>
-          );
-        })}
-        {(worker.tasks ?? []).length === 0 && <li className="muted">{worker.alive ? 'idle' : 'holds nothing'}</li>}
-      </ul>
-
-      {!worker.alive && (worker.tasks ?? []).length > 0 && (
-        <p className="worker-note">Still holds the lease; the task goes back to the queue when it expires.</p>
       )}
-      {killedAt > 0 && <p className="worker-note">Kill sent. Its task returns to the queue once the lease expires.</p>}
-      {failure && <p className="worker-note worker-error">{failure}</p>}
-
       {canKill && worker.alive && (
         <button
           type="button"
@@ -157,9 +154,18 @@ function WorkerCard({ worker, canKill, onKilled, runId, tasks, onSelectTask }) {
           onClick={kill}
           aria-label={confirming ? `Click again to kill ${worker.id}` : `Kill ${worker.id}`}
         >
-          {confirming ? 'Click again to kill' : 'Kill'}
+          {confirming ? 'Confirm' : 'Kill'}
         </button>
       )}
-    </article>
+    </li>
   );
+}
+
+// chipTitle says in full what the chip abbreviates.
+function chipTitle(worker, held, killedAt) {
+  const lines = [`${worker.id}: ${worker.alive ? 'alive' : `silent for ${silence(worker.last_heartbeat)}`}`];
+  if (held.length === 0) lines.push(worker.alive ? 'Idle' : 'Holds nothing');
+  if (!worker.alive && held.length > 0) lines.push('Still holds a lease; its task goes back to the queue when it expires.');
+  if (killedAt) lines.push('Kill sent. Its task returns to the queue once the lease expires.');
+  return lines.join('\n');
 }

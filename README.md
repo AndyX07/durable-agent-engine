@@ -130,6 +130,7 @@ The main endpoints:
 | `GET /runs/{id}` | Get a run's status and answer |
 | `GET /runs/{id}/events` | Stream the run's events live |
 | `GET /runs/{id}/effects` | List the run's tool calls from the ledger |
+| `GET /runs/{id}/files` | List the files the run wrote; `/files/{path}` reads one |
 | `POST /runs/{id}/cancel` | Cancel a run |
 
 

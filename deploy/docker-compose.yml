@@ -92,11 +92,17 @@ services:
       RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
       REDIS_URL: redis://redis:6379/0
       HTTP_ADDR: :8080
+      WORKSPACE_ROOT: /data/workspace
     command: ["/app/coordinator"]
     ports:
       - "8080:8080"
+    # Read-only: the coordinator serves the files a run wrote, and never writes.
+    volumes:
+      - workspace:/data/workspace:ro
     depends_on:
       migrate:
+        condition: service_completed_successfully
+      workspace-init:
         condition: service_completed_successfully
       rabbitmq:
         condition: service_healthy
