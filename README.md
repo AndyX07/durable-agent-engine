@@ -9,20 +9,21 @@ the outside world.
 This is the web page for a finished demo run. The four workers are along the top, each with a
 Kill button. In the middle is the run's tree of tasks, coloured by the worker that ran each
 one, and on the right is the history of the selected task. At the bottom is every side effect
-the run had.
+the run had, including a ticket it opened through an MCP server.
 
-During this run, worker-1 was killed right after it sent a notification for the "Summarise
+During this run, worker-2 was killed right after it sent a notification for the "Summarise
 prior art" task:
 
-1. The task still finished, on worker-3, on its second attempt.
-2. Once worker-1's lease ran out, worker-3 took the task over and replayed the two steps
-   worker-1 had already done from the journal, instead of doing them again.
-3. The notification shows up once, sent by worker-1. The retry didn't send it a second time.
+1. The task still finished, on worker-1, on its second attempt.
+2. Once worker-2's lease ran out, worker-1 took the task over and replayed the two steps
+   worker-2 had already done from the journal, instead of doing them again.
+3. The notification shows up once, sent by worker-2. The retry didn't send it a second time.
 
 ## What it does
 
 You give it a goal. A worker runs an agent loop against DeepSeek, and on each turn the model
-can answer, call a tool (write a file, send a notification), or spawn subtasks. Subtasks go to
+can answer, call a tool (write a file, send a notification, or anything an MCP server offers), or
+spawn subtasks. Subtasks go to
 other workers, and when they've all finished the parent picks up again with their results.
 
 It's built with Go, Postgres, RabbitMQ and Redis, plus a small React page for watching runs
@@ -133,6 +134,49 @@ The main endpoints:
 | `GET /runs/{id}/files` | List the files the run wrote; `/files/{path}` reads one |
 | `POST /runs/{id}/cancel` | Cancel a run |
 
+## Using MCP tools
+
+Workers can also use the tools of any MCP server. Each server's tools show up to the model next
+to the built-in ones, named after the server, like `tickets__create_ticket`, and their calls go
+through the same journal and ledger, so a crash doesn't repeat them either.
+
+The stack comes with one server, a small ticket tracker that stands in for a real one. The demo
+run opens a ticket on it, and you can see everything it has received at
+http://localhost:8091/tickets.
+
+The servers are listed in `deploy/mcp.json`. To add one, list it there and restart the workers:
+
+```json
+{
+  "servers": [
+    { "name": "tickets", "url": "http://mcp-tickets:8091/mcp" },
+    {
+      "name": "tracker",
+      "url": "https://tracker.example.com/mcp",
+      "headers": { "Authorization": "Bearer ${TRACKER_TOKEN}" },
+      "idempotent": ["search"]
+    }
+  ]
+}
+```
+
+```sh
+cd deploy
+docker compose restart worker-1 worker-2 worker-3 worker-4
+```
+
+`${TRACKER_TOKEN}` is read from `deploy/.env`, so tokens stay out of the file. Each call times out
+after `TOOL_TIMEOUT_SECONDS` (60 by default), and a server can set a shorter `timeout_seconds`.
+
+Whether a tool is safe to repeat comes from the server's annotations. A tool marked read-only or
+idempotent may be run again if its worker died mid-call; any other tool never is, and its task
+fails instead. Annotations are only hints, so `idempotent` and `not_idempotent` in the file
+override them for the tools you name.
+
+Two limits. Only servers reachable over HTTP work, not ones that run as a local process (stdio).
+And a crash replays the engine's record of each call, not the server's own memory, so a server
+that keeps state in memory, like an open browser page, loses it when a task moves to another
+worker.
 
 ## Tests
 
