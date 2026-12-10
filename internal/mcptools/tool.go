@@ -40,7 +40,7 @@ func (t *Tool) Execute(ctx context.Context, _ *model.Task, arguments string) (js
 		object = map[string]json.RawMessage{} // "null"
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, t.conn.config.timeout)
+	ctx, cancel := context.WithTimeout(ctx, t.conn.config.timeout())
 	defer cancel()
 	result, err := t.conn.call(ctx, t.remote, object)
 	if err != nil {

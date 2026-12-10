@@ -109,7 +109,7 @@ func (f *fixture) addTools() {
 }
 
 func (f *fixture) config() Server {
-	return Server{Name: "tickets", URL: f.http.URL, timeout: 5 * time.Second}
+	return Server{Name: "tickets", URL: f.http.URL, TimeoutSeconds: 5}
 }
 
 func (f *fixture) connect(config Server) *Toolset {
@@ -154,8 +154,8 @@ func TestLoadConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, servers, 2)
 	require.Equal(t, "Bearer s3cret", servers[0].Headers["Authorization"])
-	require.Equal(t, time.Minute, servers[0].timeout, "defaults to TOOL_TIMEOUT_SECONDS")
-	require.Equal(t, 20*time.Second, servers[1].timeout)
+	require.Equal(t, 60, servers[0].TimeoutSeconds, "defaults to TOOL_TIMEOUT_SECONDS")
+	require.Equal(t, 20, servers[1].TimeoutSeconds)
 
 	for name, test := range map[string]struct{ body, wants string }{
 		"misspelt key":     {`{"servers":[{"name":"a","url":"http://a","idempotant":["x"]}]}`, "unknown field"},
@@ -322,7 +322,7 @@ func TestACallCutOffMidwayHasAnUnknownOutcome(t *testing.T) {
 func TestACallThatTimesOutHasAnUnknownOutcomeAndTheNextCallWorks(t *testing.T) {
 	f := newFixture(t)
 	config := f.config()
-	config.timeout = 300 * time.Millisecond
+	config.TimeoutSeconds = 1
 	set := f.connect(config)
 
 	_, err := execute(t, find(t, set, "tickets__slow"), `{}`)

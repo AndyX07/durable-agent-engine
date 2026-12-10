@@ -9,7 +9,8 @@ COPY . .
 RUN CGO_ENABLED=0 go build -o /out/coordinator ./cmd/coordinator && \
     CGO_ENABLED=0 go build -o /out/worker ./cmd/worker && \
     CGO_ENABLED=0 go build -o /out/agentctl ./cmd/agentctl && \
-    CGO_ENABLED=0 go build -o /out/notifier ./cmd/notifier
+    CGO_ENABLED=0 go build -o /out/notifier ./cmd/notifier && \
+    CGO_ENABLED=0 go build -o /out/mcp-tickets ./cmd/mcp-tickets
 
 FROM alpine:3.21
 
@@ -20,5 +21,6 @@ COPY --from=build /out/coordinator /app/coordinator
 COPY --from=build /out/worker /app/worker
 COPY --from=build /out/agentctl /app/agentctl
 COPY --from=build /out/notifier /app/notifier
+COPY --from=build /out/mcp-tickets /app/mcp-tickets
 
 USER dae

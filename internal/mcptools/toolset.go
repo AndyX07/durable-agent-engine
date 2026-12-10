@@ -38,10 +38,14 @@ type Toolset struct {
 func Connect(ctx context.Context, servers []Server, logf func(string, ...any)) (*Toolset, error) {
 	set := &Toolset{}
 	for _, config := range servers {
+		if config.TimeoutSeconds <= 0 {
+			set.Close()
+			return nil, fmt.Errorf("MCP server %s: timeout_seconds must be positive", config.Name)
+		}
 		conn := newConnection(config)
 		set.connections = append(set.connections, conn)
 		for {
-			attempt, cancel := context.WithTimeout(ctx, config.timeout)
+			attempt, cancel := context.WithTimeout(ctx, config.timeout())
 			listed, err := conn.listTools(attempt)
 			cancel()
 			if err == nil {

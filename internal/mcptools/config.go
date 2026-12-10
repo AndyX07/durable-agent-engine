@@ -23,8 +23,9 @@ type Server struct {
 	Name string `json:"name"`
 	// URL is the server's Streamable HTTP endpoint.
 	URL string `json:"url"`
-	// TimeoutSeconds bounds each call. It defaults to TOOL_TIMEOUT_SECONDS and
-	// may not exceed it, so CLAIM_RECLAIM_SECONDS stays longer than any call.
+	// TimeoutSeconds bounds each call. LoadConfig fills in
+	// TOOL_TIMEOUT_SECONDS when it is left out, and refuses a longer one, so
+	// CLAIM_RECLAIM_SECONDS stays longer than any call.
 	TimeoutSeconds int `json:"timeout_seconds"`
 	// Headers are sent with every request, typically a token. A value may name
 	// environment variables as ${NAME}, so secrets stay out of the file.
@@ -33,9 +34,9 @@ type Server struct {
 	// about whether a tool is safe to repeat. Annotations are only hints.
 	Idempotent    []string `json:"idempotent"`
 	NotIdempotent []string `json:"not_idempotent"`
-
-	timeout time.Duration
 }
+
+func (s Server) timeout() time.Duration { return time.Duration(s.TimeoutSeconds) * time.Second }
 
 type file struct {
 	Servers []Server `json:"servers"`
@@ -85,19 +86,17 @@ func (s *Server) check(toolTimeout time.Duration, lookup func(string) (string, b
 		return fmt.Errorf("url must be an http or https URL")
 	}
 
-	switch timeout := time.Duration(s.TimeoutSeconds) * time.Second; {
+	switch {
 	case s.TimeoutSeconds < 0:
 		return fmt.Errorf("timeout_seconds cannot be negative")
 	case s.TimeoutSeconds == 0:
-		s.timeout = toolTimeout
-	case timeout > toolTimeout:
+		s.TimeoutSeconds = int(toolTimeout / time.Second)
+	case s.timeout() > toolTimeout:
 		// The ledger presumes a claim older than CLAIM_RECLAIM_SECONDS is
 		// abandoned, which holds only while no call can run longer than
 		// TOOL_TIMEOUT_SECONDS.
 		return fmt.Errorf("timeout_seconds (%d) exceeds TOOL_TIMEOUT_SECONDS (%s); raise TOOL_TIMEOUT_SECONDS, and CLAIM_RECLAIM_SECONDS above it",
 			s.TimeoutSeconds, toolTimeout)
-	default:
-		s.timeout = timeout
 	}
 
 	for name, value := range s.Headers {

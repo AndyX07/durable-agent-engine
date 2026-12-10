@@ -34,7 +34,7 @@ func newConnection(config Server) *connection {
 			// A backstop for requests the SDK sends without a deadline, such
 			// as the one that ends a session. Calls end sooner, at their
 			// context's deadline.
-			Timeout: config.timeout + 10*time.Second,
+			Timeout: config.timeout() + 10*time.Second,
 		},
 	}
 }

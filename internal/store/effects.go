@@ -65,13 +65,14 @@ func (s *Store) RunEffects(ctx context.Context, runID string, reclaimAfter time.
 }
 
 // target picks what a call acted on out of its arguments: the file for the
-// workspace tools, the message for notify.
+// workspace tools, the message for notify, the title for a tool that creates
+// something, such as the tickets MCP server's create_ticket.
 func target(arguments string) string {
 	var fields map[string]any
 	if json.Unmarshal([]byte(arguments), &fields) != nil {
 		return ""
 	}
-	for _, name := range []string{"path", "message"} {
+	for _, name := range []string{"path", "message", "title"} {
 		if value, ok := fields[name].(string); ok && value != "" {
 			return shorten(value, 80)
 		}

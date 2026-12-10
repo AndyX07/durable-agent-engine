@@ -70,6 +70,20 @@ services:
     ports:
       - "8090:8090"
 
+  # Stand-in for a third-party MCP server: a small ticket tracker. Workers
+  # find it through mcp.json, the list of MCP servers whose tools they offer
+  # the model; list real servers there to use theirs. It counts every call it
+  # receives (GET /tickets), so duplicates are counted from what arrived.
+  mcp-tickets:
+    image: dae-app:local
+    container_name: dae-mcp-tickets
+    restart: on-failure
+    environment:
+      TICKETS_ADDR: :8091
+    command: ["/app/mcp-tickets"]
+    ports:
+      - "8091:8091"
+
   workspace-init:
     image: alpine:3.21
     container_name: dae-workspace-init
@@ -123,13 +137,17 @@ services:
       WORKER_TIERS: flash,pro
       WORKSPACE_ROOT: /data/workspace
       NOTIFY_URL: http://notifier:8090/notify
+      MCP_CONFIG: /config/mcp.json
     command: ["/app/worker"]
     volumes:
       - workspace:/data/workspace
+      - ./mcp.json:/config/mcp.json:ro
     depends_on:
       coordinator:
         condition: service_started
       notifier:
+        condition: service_started
+      mcp-tickets:
         condition: service_started
       workspace-init:
         condition: service_completed_successfully
@@ -148,13 +166,17 @@ services:
       WORKER_TIERS: flash,pro
       WORKSPACE_ROOT: /data/workspace
       NOTIFY_URL: http://notifier:8090/notify
+      MCP_CONFIG: /config/mcp.json
     command: ["/app/worker"]
     volumes:
       - workspace:/data/workspace
+      - ./mcp.json:/config/mcp.json:ro
     depends_on:
       coordinator:
         condition: service_started
       notifier:
+        condition: service_started
+      mcp-tickets:
         condition: service_started
       workspace-init:
         condition: service_completed_successfully
@@ -173,13 +195,17 @@ services:
       WORKER_TIERS: flash,pro
       WORKSPACE_ROOT: /data/workspace
       NOTIFY_URL: http://notifier:8090/notify
+      MCP_CONFIG: /config/mcp.json
     command: ["/app/worker"]
     volumes:
       - workspace:/data/workspace
+      - ./mcp.json:/config/mcp.json:ro
     depends_on:
       coordinator:
         condition: service_started
       notifier:
+        condition: service_started
+      mcp-tickets:
         condition: service_started
       workspace-init:
         condition: service_completed_successfully
@@ -198,13 +224,17 @@ services:
       WORKER_TIERS: flash,pro
       WORKSPACE_ROOT: /data/workspace
       NOTIFY_URL: http://notifier:8090/notify
+      MCP_CONFIG: /config/mcp.json
     command: ["/app/worker"]
     volumes:
       - workspace:/data/workspace
+      - ./mcp.json:/config/mcp.json:ro
     depends_on:
       coordinator:
         condition: service_started
       notifier:
+        condition: service_started
+      mcp-tickets:
         condition: service_started
       workspace-init:
         condition: service_completed_successfully

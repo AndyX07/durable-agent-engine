@@ -1,0 +1,5 @@
+{
+  "servers": [
+    { "name": "tickets", "url": "http://mcp-tickets:8091/mcp" }
+  ]
+}
