@@ -38,6 +38,10 @@ type Config struct {
 	// Notify: the endpoint the notify tool posts to; empty disables the tool
 	NotifyURL string
 
+	// MCPConfig: a JSON file listing MCP servers whose tools workers offer
+	// the model; empty means no MCP tools
+	MCPConfig string
+
 	// Semaphore
 	SemLimitFlash int
 	SemLimitPro   int
@@ -94,6 +98,7 @@ func Load() (Config, error) {
 
 		WorkspaceRoot: env("WORKSPACE_ROOT", "./.workspace"),
 		NotifyURL:     env("NOTIFY_URL", ""),
+		MCPConfig:     env("MCP_CONFIG", ""),
 
 		SemLimitFlash: num("SEM_LIMIT_FLASH", 32),
 		SemLimitPro:   num("SEM_LIMIT_PRO", 8),

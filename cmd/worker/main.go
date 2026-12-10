@@ -12,6 +12,7 @@ import (
 	"github.com/AndyX07/durable-agent-engine/internal/config"
 	"github.com/AndyX07/durable-agent-engine/internal/ledger"
 	"github.com/AndyX07/durable-agent-engine/internal/llm"
+	"github.com/AndyX07/durable-agent-engine/internal/mcptools"
 	"github.com/AndyX07/durable-agent-engine/internal/semaphore"
 	"github.com/AndyX07/durable-agent-engine/internal/store"
 	"github.com/AndyX07/durable-agent-engine/internal/tokens"
@@ -53,6 +54,22 @@ func main() {
 		tokenPublisher = tokenStream
 	}
 
+	// MCP tools are gathered before the worker announces itself, because it
+	// waits until every configured server answers.
+	var mcpTools []tools.Tool
+	if cfg.MCPConfig != "" {
+		servers, err := mcptools.LoadConfig(cfg.MCPConfig, cfg.ToolTimeout, os.LookupEnv)
+		if err != nil {
+			log.Fatal(err)
+		}
+		toolset, err := mcptools.Connect(ctx, servers, log.Printf)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer toolset.Close()
+		mcpTools = toolset.Tools
+	}
+
 	var inFlight atomic.Int32
 	slot := make(chan struct{}, 1)
 	heartbeats := make(chan error, 1)
@@ -81,6 +98,7 @@ func main() {
 	} else {
 		log.Printf("NOTIFY_URL is unset; notify tool disabled")
 	}
+	available = append(available, mcpTools...)
 	toolRegistry, err := tools.NewRegistry(available...)
 	if err != nil {
 		log.Fatal(err)

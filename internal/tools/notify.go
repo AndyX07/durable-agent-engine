@@ -78,7 +78,7 @@ func (n *Notify) Execute(ctx context.Context, task *model.Task, arguments string
 	request.Header.Set("Content-Type", "application/json")
 	response, err := n.client.Do(request)
 	if err != nil {
-		if neverSent(err) {
+		if NeverSent(err) {
 			return nil, fmt.Errorf("%w: %v", ErrNotPerformed, err)
 		}
 		// The request may have arrived before the connection failed.
@@ -105,9 +105,9 @@ func (n *Notify) Execute(ctx context.Context, task *model.Task, arguments string
 	}
 }
 
-// neverSent reports a failure to connect at all — refused, unreachable, or a
+// NeverSent reports a failure to connect at all — refused, unreachable, or a
 // name that does not resolve — which means no request reached the server.
-func neverSent(err error) bool {
+func NeverSent(err error) bool {
 	var opErr *net.OpError
 	return errors.As(err, &opErr) && opErr.Op == "dial"
 }
