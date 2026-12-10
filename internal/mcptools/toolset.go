@@ -3,9 +3,11 @@ package mcptools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -31,10 +33,12 @@ type Toolset struct {
 }
 
 // Connect asks every configured server for its tools, waiting for any that
-// is not up yet. Every worker must offer the same tools: they are part of
-// each journaled model request, so a worker that started without some of
-// them would fail the determinism check when it replays a task. For the same
-// reason the tools come back sorted by name.
+// is not up yet. A server that turns the worker away is not waited for:
+// waiting cannot fix a wrong token, so Connect fails at once and says so.
+// Every worker must offer the same tools: they are part of each journaled
+// model request, so a worker that started without some of them would fail
+// the determinism check when it replays a task. For the same reason the
+// tools come back sorted by name.
 func Connect(ctx context.Context, servers []Server, logf func(string, ...any)) (*Toolset, error) {
 	set := &Toolset{}
 	for _, config := range servers {
@@ -58,6 +62,11 @@ func Connect(ctx context.Context, servers []Server, logf func(string, ...any)) (
 				logf("MCP server %s offers %d tools", config.Name, len(built))
 				break
 			}
+			var denied *deniedError
+			if errors.As(err, &denied) {
+				set.Close()
+				return nil, fmt.Errorf("MCP server %s turned the worker away (%v): %s", config.Name, denied, credentialsAdvice(config))
+			}
 			logf("waiting for MCP server %s at %s: %v", config.Name, config.URL, err)
 			select {
 			case <-ctx.Done():
@@ -69,6 +78,21 @@ func Connect(ctx context.Context, servers []Server, logf func(string, ...any)) (
 	}
 	sort.Slice(set.Tools, func(i, j int) bool { return set.Tools[i].Spec().Name < set.Tools[j].Spec().Name })
 	return set, nil
+}
+
+// credentialsAdvice says what to check when a server turns the worker away.
+// It names the headers but never their values, which may be secrets.
+func credentialsAdvice(config Server) string {
+	names := make([]string, 0, len(config.Headers))
+	for name := range config.Headers {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	advice := "it wants credentials, and its config sends no headers"
+	if len(names) > 0 {
+		advice = "check the credentials in its headers (" + strings.Join(names, ", ") + ")"
+	}
+	return advice + ". Workers can't sign in through a browser, so a server that only allows OAuth sign-in can't be used"
 }
 
 // Close ends every session.

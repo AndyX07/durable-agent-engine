@@ -372,3 +372,41 @@ func TestConnectWaitsForAServerThatIsNotUpYet(t *testing.T) {
 		require.Len(t, set.Tools, 8)
 	})
 }
+
+func TestConnectStopsAtOnceWhenTheServerTurnsTheWorkerAway(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		status  int
+		headers map[string]string
+		answer  string
+		advice  string
+	}{
+		{"wrong token", http.StatusUnauthorized, map[string]string{"Authorization": "Bearer wr0ng"}, "401 Unauthorized", "check the credentials in its headers (Authorization)"},
+		{"no token", http.StatusUnauthorized, nil, "401 Unauthorized", "its config sends no headers"},
+		{"not allowed in", http.StatusForbidden, map[string]string{"X-Api-Key": "wr0ng"}, "403 Forbidden", "check the credentials in its headers (X-Api-Key)"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t)
+			var attempts atomic.Int32
+			f.setIntercept(func(w http.ResponseWriter, r *http.Request) bool {
+				if body, _ := io.ReadAll(r.Body); bytes.Contains(body, []byte(`"initialize"`)) {
+					attempts.Add(1)
+				}
+				http.Error(w, http.StatusText(test.status), test.status)
+				return true
+			})
+			config := f.config()
+			config.Headers = test.headers
+
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_, err := Connect(ctx, []Server{config}, t.Logf)
+			require.ErrorContains(t, err, "MCP server tickets turned the worker away ("+test.answer+")")
+			require.ErrorContains(t, err, test.advice)
+			require.ErrorContains(t, err, "OAuth")
+			require.NotContains(t, err.Error(), "wr0ng", "a secret must never reach the log")
+			require.NoError(t, ctx.Err(), "waiting cannot fix credentials, so it must not wait")
+			require.EqualValues(t, 1, attempts.Load(), "tried once, not again and again")
+		})
+	}
+}

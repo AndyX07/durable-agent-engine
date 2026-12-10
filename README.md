@@ -144,7 +144,8 @@ The stack comes with one server, a small ticket tracker that stands in for a rea
 run opens a ticket on it, and you can see everything it has received at
 http://localhost:8091/tickets.
 
-The servers are listed in `deploy/mcp.json`. To add one, list it there and restart the workers:
+The servers are listed in `deploy/mcp.json`. To add one, list it there and recreate the workers,
+which also makes them read any new token in `deploy/.env`:
 
 ```json
 {
@@ -162,11 +163,14 @@ The servers are listed in `deploy/mcp.json`. To add one, list it there and resta
 
 ```sh
 cd deploy
-docker compose restart worker-1 worker-2 worker-3 worker-4
+docker compose up -d --force-recreate worker-1 worker-2 worker-3 worker-4
 ```
 
 `${TRACKER_TOKEN}` is read from `deploy/.env`, so tokens stay out of the file. Each call times out
 after `TOOL_TIMEOUT_SECONDS` (60 by default), and a server can set a shorter `timeout_seconds`.
+
+When a worker starts, it waits for any server that isn't up yet. If a server turns its token
+down instead, the worker stops with an error that names the server and the header to check.
 
 Whether a tool is safe to repeat comes from the server's annotations. A tool marked read-only or
 idempotent may be run again if its worker died mid-call; any other tool never is, and its task

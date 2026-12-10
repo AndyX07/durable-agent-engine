@@ -154,19 +154,35 @@ func refusal(err error) (string, bool) {
 }
 
 // headerTransport adds the configured headers, such as a token, to every
-// request to the server.
+// request to the server, and turns a server's refusal to let the worker in
+// into a deniedError. The SDK reports those statuses only as text.
 type headerTransport struct {
 	headers map[string]string
 	next    http.RoundTripper
 }
 
 func (t headerTransport) RoundTrip(request *http.Request) (*http.Response, error) {
-	if len(t.headers) == 0 {
-		return t.next.RoundTrip(request)
+	if len(t.headers) > 0 {
+		request = request.Clone(request.Context()) // a RoundTripper must not change its argument
+		for name, value := range t.headers {
+			request.Header.Set(name, value)
+		}
 	}
-	request = request.Clone(request.Context()) // a RoundTripper must not change its argument
-	for name, value := range t.headers {
-		request.Header.Set(name, value)
+	response, err := t.next.RoundTrip(request)
+	if err == nil && (response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden) {
+		response.Body.Close()
+		return nil, &deniedError{status: response.StatusCode}
 	}
-	return t.next.RoundTrip(request)
+	return response, err
+}
+
+// deniedError is a server turning the worker away: its credentials are
+// missing or wrong, or not allowed in. Unlike a server that is not up yet,
+// waiting will not fix it.
+type deniedError struct {
+	status int
+}
+
+func (e *deniedError) Error() string {
+	return fmt.Sprintf("%d %s", e.status, http.StatusText(e.status))
 }
