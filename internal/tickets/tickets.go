@@ -30,6 +30,10 @@ type Ticket struct {
 type Server struct {
 	// OnCall, when set, observes each call that reaches a tool (for logging).
 	OnCall func(tool, detail string)
+	// Delay holds create_ticket's reply after the ticket is recorded. It
+	// widens the window in which a caller can die after its call took effect
+	// but before it learned so, as the notifier's Delay does.
+	Delay time.Duration
 
 	mu      sync.Mutex
 	tickets []Ticket
@@ -90,9 +94,10 @@ func (s *Server) create(_ context.Context, _ *mcp.CallToolRequest, input createI
 		return nil, Ticket{}, fmt.Errorf("title is %d characters; the limit is %d", length, maxTitle)
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	ticket := Ticket{ID: len(s.tickets) + 1, Title: title, Body: input.Body, Status: "open", CreatedAt: time.Now().UTC()}
 	s.tickets = append(s.tickets, ticket)
+	s.mu.Unlock()
+	time.Sleep(s.Delay)
 	return nil, ticket, nil
 }
 
@@ -127,16 +132,23 @@ func (s *Server) count(tool, detail string) {
 	}
 }
 
-func (s *Server) report(w http.ResponseWriter, _ *http.Request) {
+// Snapshot returns every ticket and how many calls each tool received.
+func (s *Server) Snapshot() ([]Ticket, map[string]int) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	calls := make(map[string]int, len(s.calls))
+	for tool, n := range s.calls {
+		calls[tool] = n
+	}
+	return append([]Ticket{}, s.tickets...), calls
+}
+
+func (s *Server) report(w http.ResponseWriter, _ *http.Request) {
+	tickets, calls := s.Snapshot()
 	body := struct {
 		Tickets []Ticket       `json:"tickets"`
 		Calls   map[string]int `json:"calls"`
-	}{Tickets: append([]Ticket{}, s.tickets...), Calls: map[string]int{}}
-	for tool, n := range s.calls {
-		body.Calls[tool] = n
-	}
-	s.mu.Unlock()
+	}{Tickets: tickets, Calls: calls}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(body)
 }

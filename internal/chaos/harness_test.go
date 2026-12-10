@@ -110,6 +110,7 @@ type harness struct {
 	httpAddr  string
 	witness   *notifier.Server
 	witnessAt *httptest.Server
+	tickets   *ticketsServer
 	models    *modelWitness
 	redis     *redis.Client
 	rabbitURL string
@@ -152,6 +153,11 @@ func newHarness(t *testing.T) *harness {
 	h.witnessAt = httptest.NewServer(h.witness.Handler())
 	t.Cleanup(h.witnessAt.Close)
 	h.models = newModelWitness(t)
+	// Workers offer the tickets server's tools, as they do under Compose.
+	h.tickets = newTicketsServer(t)
+	mcpConfig := filepath.Join(t.TempDir(), "mcp.json")
+	require.NoError(t, os.WriteFile(mcpConfig,
+		[]byte(fmt.Sprintf(`{"servers":[{"name":"tickets","url":"%s/mcp"}]}`, h.tickets.url())), 0o600))
 
 	h.httpAddr = freeAddress(t)
 	h.baseEnv = map[string]string{
@@ -160,6 +166,7 @@ func newHarness(t *testing.T) *harness {
 		"REDIS_URL":            h.redisProxy.via(t, redisURL),
 		"WORKSPACE_ROOT":       t.TempDir(),
 		"NOTIFY_URL":           h.witnessAt.URL + "/notify",
+		"MCP_CONFIG":           mcpConfig,
 		"PLAYBOOK_WITNESS_URL": h.models.url,
 		"HTTP_ADDR":            h.httpAddr,
 		"DEEPSEEK_API_KEY":     "", // the playbook model, never a real one
