@@ -11,13 +11,13 @@ Kill button. In the middle is the run's tree of tasks, coloured by the worker th
 one, and on the right is the history of the selected task. At the bottom is every side effect
 the run had.
 
-During this run, worker-2 was killed right after it sent a notification for the "Summarise
+During this run, worker-1 was killed right after it sent a notification for the "Summarise
 prior art" task:
 
 1. The task still finished, on worker-3, on its second attempt.
-2. Once worker-2's lease ran out, worker-3 took the task over and replayed the two steps
-   worker-2 had already done from the journal, instead of doing them again.
-3. The notification shows up once, sent by worker-2. The retry didn't send it a second time.
+2. Once worker-1's lease ran out, worker-3 took the task over and replayed the two steps
+   worker-1 had already done from the journal, instead of doing them again.
+3. The notification shows up once, sent by worker-1. The retry didn't send it a second time.
 
 ## What it does
 

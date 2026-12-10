@@ -69,7 +69,7 @@ func main() {
 	mux.Handle("GET /runs/{id}/files/{path...}", files.FileHandler())
 	mux.Handle("GET /runs/{id}/events", gateway.EventsHandler())
 	mux.Handle("GET /metrics", coord.MetricsHandler(db))
-	mux.Handle("POST /tasks/{id}/replay", coord.TaskReplayHandler(db))
+	mux.Handle("POST /tasks/{id}/replay", coord.TaskReplayHandler(db, cfg.EstTokensPerTask))
 	server := &http.Server{Addr: cfg.HTTPAddr, Handler: mux}
 	relay := coord.OutboxRelay{Store: db, Publisher: queue, IsConnectionError: broker.IsConnectionError, Logger: log.Default()}
 	reapers := coord.Reapers{

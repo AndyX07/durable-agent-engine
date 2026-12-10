@@ -70,7 +70,10 @@ func (s *Store) TaskStatus(ctx context.Context, taskID string) (model.TaskStatus
 // ReplayTask starts a dead task over with an empty journal. It is deliberately
 // distinct from automatic retry: retries preserve the journal and resume the
 // same path, while replay permits the model to make new decisions.
-func (s *Store) ReplayTask(ctx context.Context, taskID string) error {
+//
+// estimate is the token reservation each spawned child holds; a replayed
+// child takes it again, since its death returned it.
+func (s *Store) ReplayTask(ctx context.Context, taskID string, estimate int) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -109,6 +112,32 @@ func (s *Store) ReplayTask(ctx context.Context, taskID string) error {
 	}
 	if inFlightChildren {
 		return ErrReplayConflict
+	}
+
+	// A child that died was already counted by its parent's fan-in. Replaying
+	// it only makes sense while the parent still waits on that same spawn
+	// round, and then the parent must wait for it again; otherwise its
+	// completion would count twice, waking the parent before its siblings are
+	// done. A parent that has moved on has already used the child's result.
+	// The parent is locked after the child, the order every transaction uses.
+	if !root {
+		var parentID string
+		var waiting bool
+		err := tx.QueryRow(ctx, `
+			SELECT p.id::text,
+				p.status = 'blocked' AND c.spawn_seq = (SELECT max(spawn_seq) FROM tasks WHERE parent_id = p.id)
+			FROM tasks c JOIN tasks p ON p.id = c.parent_id
+			WHERE c.id = $1
+			FOR UPDATE OF p`, taskID).Scan(&parentID, &waiting)
+		if err != nil {
+			return err
+		}
+		if !waiting {
+			return fmt.Errorf("%w: its parent has already moved on", ErrReplayConflict)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE tasks SET pending_children = pending_children + 1, updated_at = now() WHERE id = $1`, parentID); err != nil {
+			return err
+		}
 	}
 
 	if _, err := tx.Exec(ctx, `
@@ -151,6 +180,16 @@ func (s *Store) ReplayTask(ctx context.Context, taskID string) error {
 	}
 	if root {
 		if _, err := tx.Exec(ctx, `UPDATE runs SET status = 'active', completed_at = NULL WHERE id = $1`, task.runID); err != nil {
+			return err
+		}
+	} else {
+		// The child's death returned its reservation; take it again, or its
+		// next ending would return it a second time.
+		err := reserveBudget(ctx, tx, task.runID, estimate)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("%w: the run's token budget cannot cover it", ErrReplayConflict)
+		}
+		if err != nil {
 			return err
 		}
 	}

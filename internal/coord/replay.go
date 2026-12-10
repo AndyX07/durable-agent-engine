@@ -9,10 +9,12 @@ import (
 )
 
 type TaskReplayer interface {
-	ReplayTask(context.Context, string) error
+	ReplayTask(ctx context.Context, taskID string, estimate int) error
 }
 
-func TaskReplayHandler(tasks TaskReplayer) http.Handler {
+// TaskReplayHandler serves POST /tasks/{id}/replay. estimate is the token
+// reservation a replayed child takes again.
+func TaskReplayHandler(tasks TaskReplayer, estimate int) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
@@ -24,7 +26,7 @@ func TaskReplayHandler(tasks TaskReplayer) http.Handler {
 			http.Error(w, "task ID is required", http.StatusBadRequest)
 			return
 		}
-		if err := tasks.ReplayTask(r.Context(), taskID); errors.Is(err, store.ErrTaskNotFound) {
+		if err := tasks.ReplayTask(r.Context(), taskID, estimate); errors.Is(err, store.ErrTaskNotFound) {
 			http.Error(w, "task not found", http.StatusNotFound)
 			return
 		} else if errors.Is(err, store.ErrReplayConflict) {

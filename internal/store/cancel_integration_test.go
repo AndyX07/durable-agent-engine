@@ -174,7 +174,7 @@ func TestReplayRefusesATaskInACancelledRun(t *testing.T) {
 	_, err = db.CancelRun(ctx, run.ID, 100)
 	require.NoError(t, err)
 
-	require.ErrorIs(t, db.ReplayTask(ctx, deadID), store.ErrReplayConflict)
+	require.ErrorIs(t, db.ReplayTask(ctx, deadID, 100), store.ErrReplayConflict)
 	status, err := db.TaskStatus(ctx, deadID)
 	require.NoError(t, err)
 	require.Equal(t, model.StatusDead, status, "a task that died before the cancel keeps its own ending")

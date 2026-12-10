@@ -53,7 +53,7 @@ func TestReplayTaskResetsDeadRootAndQueuesFreshDispatch(t *testing.T) {
 		unresolvedKey, run.ID, rootID, resolvedKey)
 	require.NoError(t, err)
 
-	require.NoError(t, db.ReplayTask(ctx, rootID))
+	require.NoError(t, db.ReplayTask(ctx, rootID, 100))
 
 	var status model.TaskStatus
 	var attempt, pendingChildren int
@@ -103,7 +103,7 @@ func TestReplayTaskRejectsBlockedParentWithRunningChild(t *testing.T) {
 		VALUES ($1, $2, $3, 1, 0, 'running child', 'running', 1, 'flash')`, childID, run.ID, rootID)
 	require.NoError(t, err)
 
-	err = db.ReplayTask(context.Background(), rootID)
+	err = db.ReplayTask(context.Background(), rootID, 100)
 	require.ErrorIs(t, err, store.ErrReplayConflict)
 	var status model.TaskStatus
 	require.NoError(t, pool.QueryRow(ctx, `SELECT status FROM tasks WHERE id = $1`, rootID).Scan(&status))
